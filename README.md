@@ -4,7 +4,7 @@ Notas para capturar ideas al vuelo, sobre todo por voz desde Android, y tenerlas
 
 Chispa no tiene servidor ni cuenta. Guarda todo como archivos abiertos (markdown, audio, SVG) en una carpeta que tú eliges. La sincroniza la herramienta que ya uses: Google Drive, Box, Dropbox, Syncthing, rclone…
 
-Hecho por Tildea.
+Hecho por [Tildea](https://tildea.mx).
 
 ## Qué hace
 
