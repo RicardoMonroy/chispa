@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="dictar"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile"
+        android:shortcutShortLabel="@string/dictar">
+        <intent
+            android:action="mx.tildea.chispa.DICTAR"
+            android:targetPackage="mx.tildea.chispa"
+            android:targetClass="mx.tildea.chispa.MainActivity" />
+    </shortcut>
+</shortcuts>

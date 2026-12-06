@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="dictar">Dictar</string>
+    <string name="dictar_desc">Graba una idea con un toque</string>
+</resources>

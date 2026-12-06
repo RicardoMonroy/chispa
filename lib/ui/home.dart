@@ -1,0 +1,615 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../store/note.dart';
+import '../store/vault.dart';
+import '../theme.dart';
+import '../ink/ink_editor.dart';
+import '../voz/audio_bar.dart';
+import '../voz/dictado.dart';
+import 'cover.dart';
+
+/// Escritorio (≥900 px): tres columnas, libretas · notas · editor.
+/// Teléfono: portadas → lista → editor, con navegación.
+class Home extends StatefulWidget {
+  const Home({super.key, required this.vault, required this.onChangeFolder});
+  final Vault vault;
+  final VoidCallback onChangeFolder;
+
+  @override
+  State<Home> createState() => _HomeState();
+}
+
+class _HomeState extends State<Home> {
+  List<Notebook> _books = [];
+  Notebook? _book;
+  List<Note> _notes = [];
+  Note? _note;
+  String? _error;
+
+  Vault get vault => widget.vault;
+
+  static const _app = MethodChannel('chispa/app');
+
+  @override
+  void initState() {
+    super.initState();
+    _loadBooks().then((_) async {
+      if (await takeDictarLaunch()) _dictar();
+    });
+    if (dictadoDisponible) {
+      // Widget, tile o atajo con la app ya abierta.
+      _app.setMethodCallHandler((call) async {
+        if (call.method == 'dictar') _dictar();
+      });
+    }
+  }
+
+  bool _recording = false;
+
+  Future<void> _retry(Note n) async {
+    setState(() => n.meta['transcripcion'] = 'pendiente');
+    try {
+      await reintentar(vault, n);
+    } catch (e) {
+      n.meta['transcripcion'] = 'error';
+      if (mounted) _snack('No se pudo reintentar: $e');
+    }
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _dictar() async {
+    if (_recording || !mounted) return;
+    _recording = true;
+    try {
+      final inbox = _books.firstWhere((b) => b.isInbox);
+      final n = await dictar(
+        context,
+        vault,
+        onTranscribed: () {
+          if (mounted) setState(() {});
+        },
+      );
+      if (n == null || !mounted) return;
+      if (_book?.dir != inbox.dir) await _openBook(inbox);
+      if (!mounted) return;
+      setState(() {
+        _notes.removeWhere((x) => x.path == n.path);
+        _notes.insert(0, n);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Guardado. La transcripción llega en un momento.'),
+        ),
+      );
+    } catch (e) {
+      if (mounted) _snack('No se pudo guardar el dictado: $e');
+    } finally {
+      _recording = false;
+    }
+  }
+
+  Future<void> _loadBooks() async {
+    try {
+      final books = await vault.notebooks();
+      setState(() {
+        _books = books;
+        _error = null;
+      });
+      if (_book == null && books.isNotEmpty) await _openBook(books.first);
+    } catch (e) {
+      setState(() => _error = 'No se pudo leer la carpeta: $e');
+    }
+  }
+
+  Future<void> _openBook(Notebook b) async {
+    final notes = await vault.notes(b);
+    setState(() {
+      _book = b;
+      _notes = notes;
+      _note = notes.isEmpty ? null : notes.first;
+    });
+  }
+
+  Future<Note> _newNote(Notebook b, {bool mano = false}) async {
+    final n = await vault.createNote(b, tipo: mano ? 'mano' : 'texto');
+    if (mano) {
+      // El cuerpo enlaza la vista SVG: se ve en Obsidian, GitHub o cualquier visor de markdown.
+      final svg = inkFiles(n).svg;
+      n.body = '![trazo](${svg.substring(svg.lastIndexOf('/') + 1)})\n';
+      await vault.save(n);
+    } else {
+      n.body = '# ';
+    }
+    if (_book?.dir == b.dir) setState(() => _notes.insert(0, n));
+    return n;
+  }
+
+  Future<void> _newNotebook() async {
+    final ctrl = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Nueva libreta'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Nombre'),
+          onSubmitted: (v) => Navigator.pop(c, v),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, ctrl.text),
+            child: const Text('Crear'),
+          ),
+        ],
+      ),
+    );
+    if (name == null || name.trim().isEmpty) return;
+    try {
+      final b = await vault.createNotebook(name.trim());
+      await _loadBooks();
+      await _openBook(_books.firstWhere((x) => x.dir == b.dir));
+    } catch (e) {
+      _snack('$e');
+    }
+  }
+
+  Future<void> _trash(Note n) async {
+    try {
+      await vault.trashNote(n);
+    } catch (e) {
+      _snack('No se pudo mover a la papelera: $e');
+      return;
+    }
+    setState(() {
+      _notes.remove(n);
+      if (_note == n) _note = _notes.isEmpty ? null : _notes.first;
+    });
+    _snack('Nota movida a _papelera');
+  }
+
+  void _snack(String msg) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) {
+      return Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_error!, textAlign: TextAlign.center),
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: widget.onChangeFolder,
+                  child: const Text('Elegir otra carpeta'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return LayoutBuilder(
+      builder: (context, c) => c.maxWidth >= 900 ? _wide() : _narrow(),
+    );
+  }
+
+  PreferredSizeWidget _appBar() => AppBar(
+    title: const Text('CHISPA'),
+    actions: [
+      IconButton(
+        tooltip: 'Nueva libreta',
+        onPressed: _newNotebook,
+        icon: const Icon(Icons.create_new_folder_outlined),
+      ),
+      IconButton(
+        tooltip: 'Cambiar carpeta',
+        onPressed: widget.onChangeFolder,
+        icon: const Icon(Icons.folder_open),
+      ),
+    ],
+  );
+
+  Widget _wide() {
+    return Scaffold(
+      appBar: _appBar(),
+      body: Row(
+        children: [
+          SizedBox(
+            width: 230,
+            child: ListView(
+              padding: const EdgeInsets.all(12),
+              children: [
+                for (final b in _books)
+                  _BookTile(
+                    book: b,
+                    selected: b.dir == _book?.dir,
+                    onTap: () => _openBook(b),
+                  ),
+              ],
+            ),
+          ),
+          const VerticalDivider(width: 1),
+          SizedBox(
+            width: 300,
+            child: Scaffold(
+              body: _NotesList(
+                notes: _notes,
+                selected: _note,
+                onOpen: (n) => setState(() => _note = n),
+                onTrash: _trash,
+                onRetry: dictadoDisponible ? _retry : null,
+              ),
+              floatingActionButton: _book == null
+                  ? null
+                  : _NewButtons(
+                      onNew: (mano) async {
+                        final n = await _newNote(_book!, mano: mano);
+                        setState(() => _note = n);
+                      },
+                    ),
+            ),
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(
+            child: _note == null
+                ? Center(
+                    child: Text(
+                      'Elige o crea una nota',
+                      style: elite(size: 16),
+                    ),
+                  )
+                : _editor(
+                    _note!,
+                    key: ValueKey(_note!.path),
+                    onChanged: () => setState(() {}),
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _narrow() {
+    return Scaffold(
+      appBar: _appBar(),
+      body: GridView.builder(
+        padding: const EdgeInsets.all(20),
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 160,
+          childAspectRatio: 0.75,
+          mainAxisSpacing: 20,
+          crossAxisSpacing: 20,
+        ),
+        itemCount: _books.length,
+        itemBuilder: (_, i) => NotebookCover(
+          book: _books[i],
+          onTap: () async {
+            await _openBook(_books[i]);
+            if (mounted) {
+              await Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => _notesPage()),
+              );
+            }
+            setState(() {});
+          },
+        ),
+      ),
+      floatingActionButton: FloatingActionButton.large(
+        tooltip: dictadoDisponible
+            ? 'Dictar una idea'
+            : 'Nota rápida en la Bandeja',
+        onPressed: dictadoDisponible
+            ? _dictar
+            : () async {
+                final inbox = _books.firstWhere((b) => b.isInbox);
+                await _openBook(inbox);
+                final n = await _newNote(inbox);
+                if (mounted) await _push(n);
+              },
+        child: Icon(dictadoDisponible ? Icons.mic : Icons.bolt, size: 40),
+      ),
+    );
+  }
+
+  Widget _notesPage() => StatefulBuilder(
+    builder: (context, setLocal) => Scaffold(
+      appBar: AppBar(title: Text(_book!.name.toUpperCase())),
+      body: _NotesList(
+        notes: _notes,
+        selected: null,
+        onOpen: (n) async {
+          await _push(n);
+          setLocal(() {});
+        },
+        onRetry: dictadoDisponible
+            ? (n) async {
+                final f = _retry(n);
+                setLocal(() {});
+                await f;
+                setLocal(() {});
+              }
+            : null,
+        onTrash: (n) async {
+          await _trash(n);
+          setLocal(() {});
+        },
+      ),
+      floatingActionButton: _NewButtons(
+        onNew: (mano) async {
+          final n = await _newNote(_book!, mano: mano);
+          await _push(n);
+          setLocal(() {});
+        },
+      ),
+    ),
+  );
+
+  Future<void> _push(Note n) => Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (_) => Scaffold(
+        appBar: AppBar(),
+        body: _editor(n, onChanged: () {}),
+      ),
+    ),
+  );
+
+  Widget _editor(Note n, {Key? key, required VoidCallback onChanged}) =>
+      n.tipo == 'mano'
+      ? InkEditor(key: key, vault: vault, note: n, onChanged: onChanged)
+      : NoteEditor(key: key, vault: vault, note: n, onChanged: onChanged);
+}
+
+class _NewButtons extends StatelessWidget {
+  const _NewButtons({required this.onNew});
+  final ValueChanged<bool> onNew;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      FloatingActionButton.small(
+        heroTag: null,
+        tooltip: 'Nueva nota a mano',
+        backgroundColor: Ruido.fotocopia,
+        foregroundColor: Ruido.negro,
+        onPressed: () => onNew(true),
+        child: const Icon(Icons.draw_outlined),
+      ),
+      const SizedBox(height: 12),
+      FloatingActionButton(
+        heroTag: null,
+        tooltip: 'Nueva nota',
+        onPressed: () => onNew(false),
+        child: const Icon(Icons.add),
+      ),
+    ],
+  );
+}
+
+class _BookTile extends StatelessWidget {
+  const _BookTile({
+    required this.book,
+    required this.selected,
+    required this.onTap,
+  });
+  final Notebook book;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final swatch = switch (book.color) {
+      'sangre' => Ruido.sangre,
+      'negro' => Ruido.borde,
+      _ => Ruido.fotocopia,
+    };
+    return Material(
+      color: selected ? Ruido.superficie : Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              left: BorderSide(
+                color: selected ? Ruido.sangre : Colors.transparent,
+                width: 3,
+              ),
+            ),
+          ),
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              Container(width: 28, height: 36, color: swatch),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  book.name.toUpperCase(),
+                  style: anton(size: 16),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NotesList extends StatelessWidget {
+  const _NotesList({
+    required this.notes,
+    required this.selected,
+    required this.onOpen,
+    required this.onTrash,
+    this.onRetry,
+  });
+  final List<Note> notes;
+  final Note? selected;
+  final ValueChanged<Note> onOpen;
+  final ValueChanged<Note> onTrash;
+  final ValueChanged<Note>? onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    if (notes.isEmpty) {
+      return Center(child: Text('Libreta vacía', style: elite(size: 15)));
+    }
+    return ListView.separated(
+      itemCount: notes.length,
+      separatorBuilder: (_, _) => const Divider(height: 1),
+      itemBuilder: (_, i) {
+        final n = notes[i];
+        final d = n.editada;
+        return ListTile(
+          selected: n == selected,
+          selectedTileColor: Ruido.superficie,
+          selectedColor: Ruido.fotocopia,
+          title: Text(
+            n.title.isEmpty ? 'Sin título' : n.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          subtitle: Text(
+            '${d == null ? '' : '${d.day}/${d.month}/${d.year} · '}${n.tipo}'
+            '${switch (n.meta['transcripcion']) {
+              'pendiente' => ' · transcribiendo…',
+              'error' => ' · sin transcripción',
+              'vacia' => ' · sin voz detectada',
+              _ => '',
+            }}',
+            style: elite(),
+          ),
+          onTap: () => onOpen(n),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (onRetry != null &&
+                  const ['error', 'vacia'].contains(n.meta['transcripcion']))
+                IconButton(
+                  tooltip: 'Reintentar transcripción',
+                  icon: const Icon(Icons.refresh, size: 20),
+                  onPressed: () => onRetry!(n),
+                ),
+              IconButton(
+                tooltip: 'Mover a la papelera',
+                icon: const Icon(Icons.delete_outline, size: 20),
+                onPressed: () => onTrash(n),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// Editor de markdown plano con guardado automático.
+class NoteEditor extends StatefulWidget {
+  const NoteEditor({
+    super.key,
+    required this.vault,
+    required this.note,
+    required this.onChanged,
+  });
+  final Vault vault;
+  final Note note;
+  final VoidCallback onChanged;
+
+  @override
+  State<NoteEditor> createState() => _NoteEditorState();
+}
+
+class _NoteEditorState extends State<NoteEditor> {
+  late final _ctrl = TextEditingController(text: widget.note.body);
+  Timer? _debounce;
+  bool _dirty = false;
+  late final StreamSubscription<Note> _sub = transcritas.stream.listen((n) {
+    if (n.path != widget.note.path || !mounted) return;
+    widget.note
+      ..body = n.body
+      ..meta.addAll(n.meta);
+    final sel = _ctrl.selection;
+    _ctrl.text = n.body;
+    if (sel.isValid && sel.end <= n.body.length) _ctrl.selection = sel;
+    setState(() {});
+  });
+
+  @override
+  void initState() {
+    super.initState();
+    _sub; // suscribir desde que se abre
+  }
+
+  void _onEdit(String v) {
+    widget.note.body = v;
+    _dirty = true;
+    widget.onChanged();
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 600), _save);
+  }
+
+  Future<void> _save() async {
+    if (!_dirty) return;
+    _dirty = false;
+    try {
+      await widget.vault.save(widget.note);
+    } catch (e) {
+      _dirty = true;
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('No se pudo guardar: $e')));
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _sub.cancel();
+    _debounce?.cancel();
+    _save();
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editor = Padding(
+      padding: const EdgeInsets.fromLTRB(28, 16, 28, 0),
+      child: TextField(
+        controller: _ctrl,
+        onChanged: _onEdit,
+        autofocus: widget.note.body.trim() == '#',
+        maxLines: null,
+        expands: true,
+        textAlignVertical: TextAlignVertical.top,
+        style: const TextStyle(fontSize: 16, height: 1.6),
+        decoration: const InputDecoration(
+          border: InputBorder.none,
+          hintText: '# Título\n\nEscribe la idea…',
+        ),
+      ),
+    );
+    if (widget.note.meta['audio'] == null) return editor;
+    return Column(
+      children: [
+        AudioBar(fs: widget.vault.fs, note: widget.note),
+        Expanded(child: editor),
+      ],
+    );
+  }
+}
