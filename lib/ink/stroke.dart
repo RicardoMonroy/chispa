@@ -93,6 +93,45 @@ class Stroke {
     return false;
   }
 
+  /// Borrador parcial: lo que queda del trazo al borrar un círculo de [radius] en [p].
+  /// null si no lo toca; si lo toca, los pedazos sobrantes (pueden ser cero, uno o varios).
+  /// Un segmento que cruza el círculo sin tener puntos dentro también se corta.
+  List<Stroke>? erase(Offset p, double radius) {
+    final r = radius + size / 2;
+    if (!_bounds.inflate(r).contains(p)) return null;
+    final pieces = <List<PointVector>>[[]];
+    var hit = false;
+    for (var i = 0; i < points.length; i++) {
+      final pt = points[i];
+      final inside = (pt - p).distance <= r;
+      final cruza =
+          !inside && i > 0 && _distToSegment(p, points[i - 1], pt) <= r;
+      if (inside || cruza) {
+        hit = true;
+        if (pieces.last.isNotEmpty) pieces.add([]);
+        if (inside) continue;
+      }
+      pieces.last.add(pt);
+    }
+    if (!hit) return null;
+    return [
+      for (final ps in pieces)
+        if (ps.length >= 2) // un punto suelto se vería como una mancha
+          (Stroke(
+            color: color,
+            size: size,
+            kind: kind,
+            hasPressure: hasPressure,
+          )..addAll(ps))..finish(),
+    ];
+  }
+
+  void addAll(List<PointVector> ps) {
+    for (final pt in ps) {
+      add(pt, pt.pressure ?? 0.5);
+    }
+  }
+
   static double _distToSegment(Offset p, Offset a, Offset b) {
     final ab = b - a;
     final len2 = ab.distanceSquared;

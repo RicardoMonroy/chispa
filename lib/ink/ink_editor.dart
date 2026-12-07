@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'dart:math';
+
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../store/note.dart';
@@ -17,7 +20,8 @@ import 'stroke.dart';
 }
 
 /// Lienzo a mano alzada. Guarda trazos en JSON y una vista SVG que cualquier visor de markdown muestra.
-// shortcut: lienzo fijo sin zoom ni desplazamiento; agregarlos si las notas a mano crecen más que la pantalla.
+/// Un dedo o el lápiz dibujan; dos dedos mueven y hacen zoom. En escritorio: rueda para desplazar,
+/// Ctrl+rueda para zoom y gestos del trackpad.
 class InkEditor extends StatefulWidget {
   const InkEditor({
     super.key,
@@ -45,6 +49,34 @@ class _InkEditorState extends State<InkEditor> {
   bool _dirty = false;
   Timer? _debounce;
 
+  // Vista: pantalla = lienzo * _scale + _origin. Los trazos se guardan en coordenadas del lienzo.
+  double _scale = 1;
+  Offset _origin = Offset.zero;
+  static const _minScale = 0.3, _maxScale = 5.0;
+
+  /// Dedos/lápiz sobre el lienzo y si hay un gesto de dos dedos en curso (dura hasta levantar todos).
+  final Map<int, Offset> _pointers = {};
+  bool _gesture = false;
+  double _gScale = 1, _gDist = 1;
+  Offset _gFocal = Offset.zero, _gOrigin = Offset.zero;
+
+  Offset _toCanvas(Offset screen) => (screen - _origin) / _scale;
+
+  /// Zoom alrededor de [focal] (en pantalla): el punto bajo el foco no se mueve.
+  void _zoomAt(Offset focal, double scale) {
+    final s = scale.clamp(_minScale, _maxScale);
+    final c = _toCanvas(focal);
+    setState(() {
+      _scale = s;
+      _origin = focal - c * s;
+    });
+  }
+
+  (Offset, double) _focalAndDist() {
+    final ps = _pointers.values.take(2).toList();
+    return ((ps[0] + ps[1]) / 2, max((ps[0] - ps[1]).distance, 1));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -70,9 +102,24 @@ class _InkEditorState extends State<InkEditor> {
   }
 
   void _down(PointerDownEvent e) {
+    _pointers[e.pointer] = e.localPosition;
+    if (_pointers.length >= 2) {
+      // Segundo dedo: era un gesto, no un trazo.
+      if (_current != null || _erasing) _cancelStroke();
+      _gesture = true;
+      final (f, d) = _focalAndDist();
+      _gFocal = f;
+      _gDist = d;
+      _gScale = _scale;
+      _gOrigin = _origin;
+      return;
+    }
+    if (_gesture) return;
+    final p = _toCanvas(e.localPosition);
     if (_tool == _Tool.eraser) {
       _snapshot();
-      _erase(e.localPosition);
+      _erasing = true;
+      _erase(p);
       return;
     }
     final stylus = e.kind == PointerDeviceKind.stylus;
@@ -81,33 +128,88 @@ class _InkEditorState extends State<InkEditor> {
       size: 4,
       kind: StrokeKind.pen,
       hasPressure: stylus,
-    )..add(e.localPosition, stylus ? e.pressure : 0.5);
+    )..add(p, stylus ? e.pressure : 0.5);
     setState(() {});
   }
 
   void _move(PointerMoveEvent e) {
-    if (_tool == _Tool.eraser) return _erase(e.localPosition);
-    _current?.add(
-      e.localPosition,
-      e.kind == PointerDeviceKind.stylus ? e.pressure : 0.5,
-    );
+    _pointers[e.pointer] = e.localPosition;
+    if (_gesture) {
+      if (_pointers.length < 2) return;
+      final (f, d) = _focalAndDist();
+      final s = (_gScale * d / _gDist).clamp(_minScale, _maxScale);
+      setState(() {
+        _scale = s;
+        _origin = f - (_gFocal - _gOrigin) * (s / _gScale);
+      });
+      return;
+    }
+    final p = _toCanvas(e.localPosition);
+    if (_tool == _Tool.eraser) return _erase(p);
+    _current?.add(p, e.kind == PointerDeviceKind.stylus ? e.pressure : 0.5);
     setState(() {});
   }
 
-  void _up(PointerEvent _) {
+  void _up(PointerEvent e) {
+    _pointers.remove(e.pointer);
+    if (_gesture) {
+      if (_pointers.isEmpty) _gesture = false;
+      return;
+    }
     final s = _current;
     _current = null;
     if (s != null) {
       _snapshot();
       _strokes.add(s..finish());
     }
-    _changed();
+    if (s != null || _erasing) _changed();
+    _erasing = false;
   }
 
+  /// Un trazo o borrado que resultó ser el inicio de un gesto de dos dedos: se deshace.
+  void _cancelStroke() {
+    if (_erasing && _undo.isNotEmpty) {
+      _strokes
+        ..clear()
+        ..addAll(_undo.removeLast());
+    }
+    _current = null;
+    _erasing = false;
+    setState(() {});
+  }
+
+  bool _erasing = false;
+
+  /// Radio de 12 px en pantalla, sea cual sea el zoom.
   void _erase(Offset p) {
-    final before = _strokes.length;
-    _strokes.removeWhere((s) => s.hitTest(p, 12));
-    if (_strokes.length != before) setState(() {});
+    var changed = false;
+    final out = <Stroke>[];
+    for (final s in _strokes) {
+      final rest = s.erase(p, 12 / _scale);
+      if (rest == null) {
+        out.add(s);
+      } else {
+        out.addAll(rest);
+        changed = true;
+      }
+    }
+    if (changed) {
+      setState(
+        () => _strokes
+          ..clear()
+          ..addAll(out),
+      );
+    }
+  }
+
+  /// Rueda: desplaza; Ctrl+rueda: zoom.
+  void _signal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    if (HardwareKeyboard.instance.isControlPressed) {
+      _zoomAt(e.localPosition, _scale * exp(-e.scrollDelta.dy / 300));
+    } else {
+      setState(() => _origin -= e.scrollDelta);
+    }
   }
 
   void _changed() {
@@ -181,6 +283,14 @@ class _InkEditorState extends State<InkEditor> {
                 ),
               ),
               const Spacer(),
+              if (_scale != 1 || _origin != Offset.zero)
+                TextButton(
+                  onPressed: () => setState(() {
+                    _scale = 1;
+                    _origin = Offset.zero;
+                  }),
+                  child: Text('${(_scale * 100).round()} %'),
+                ),
               IconButton(
                 tooltip: 'Deshacer',
                 onPressed: _undo.isEmpty
@@ -204,8 +314,23 @@ class _InkEditorState extends State<InkEditor> {
               onPointerMove: _move,
               onPointerUp: _up,
               onPointerCancel: _up,
+              onPointerSignal: _signal,
+              // Trackpad: dos dedos desplazan, pellizco hace zoom.
+              onPointerPanZoomStart: (_) {
+                _gScale = _scale;
+                _gOrigin = _origin;
+              },
+              onPointerPanZoomUpdate: (e) {
+                final s = (_gScale * e.scale).clamp(_minScale, _maxScale);
+                // position es donde empezó el gesto; el foco actual es position + pan.
+                final c = (e.localPosition - _gOrigin) / _gScale;
+                setState(() {
+                  _scale = s;
+                  _origin = e.localPosition + e.localPan - c * s;
+                });
+              },
               child: CustomPaint(
-                painter: _InkPainter(_strokes, _current),
+                painter: _InkPainter(_strokes, _current, _scale, _origin),
                 child: const SizedBox.expand(),
               ),
             ),
@@ -217,15 +342,22 @@ class _InkEditorState extends State<InkEditor> {
 }
 
 class _InkPainter extends CustomPainter {
-  _InkPainter(this.strokes, this.current);
+  _InkPainter(this.strokes, this.current, this.scale, this.origin);
   final List<Stroke> strokes;
   final Stroke? current;
+  final double scale;
+  final Offset origin;
 
   @override
   void paint(Canvas canvas, Size size) {
+    canvas
+      ..save()
+      ..translate(origin.dx, origin.dy)
+      ..scale(scale);
     for (final s in [...strokes, ?current]) {
       canvas.drawPath(s.path, Paint()..color = s.color);
     }
+    canvas.restore();
   }
 
   @override

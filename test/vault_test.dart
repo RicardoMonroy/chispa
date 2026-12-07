@@ -233,4 +233,34 @@ void main() {
       expect((again.cover, again.color, again.name), (null, 'sangre', 'Ideas'));
     },
   );
+
+  test('borrador parcial: parte el trazo y deja los extremos', () {
+    final s = Stroke(
+      color: const Color(0xFFFFFFFF),
+      size: 4,
+      kind: StrokeKind.pen,
+      hasPressure: false,
+    );
+    for (var x = 0.0; x <= 100; x += 5) {
+      s.add(Offset(x, 0), 0.5);
+    }
+    s.finish();
+    expect(s.erase(const Offset(50, 40), 5), isNull); // no lo toca
+    final rest = s.erase(const Offset(50, 0), 8)!;
+    expect(rest, hasLength(2));
+    expect(rest.first.points.last.dx, lessThan(45));
+    expect(rest.last.points.first.dx, greaterThan(55));
+    // Un segmento largo que cruza el borrador sin puntos dentro también se corta.
+    final largo =
+        Stroke(
+            color: const Color(0xFFFFFFFF),
+            size: 4,
+            kind: StrokeKind.pen,
+            hasPressure: false,
+          )
+          ..add(Offset.zero, 0.5)
+          ..add(const Offset(100, 0), 0.5)
+          ..add(const Offset(200, 0), 0.5);
+    expect(largo.erase(const Offset(50, 0), 5)!, hasLength(1));
+  });
 }
