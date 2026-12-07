@@ -207,6 +207,34 @@ void main() {
     expect(await v.localFile('_bandeja/falta.jpg'), isNull);
   });
 
+  test(
+    'imagen insertada: viaja con la nota al moverla y a la papelera',
+    () async {
+      final root = await Directory.systemTemp.createTemp('chispa');
+      addTearDown(() => root.delete(recursive: true));
+      final v = Vault(IoFs(root.path));
+      final inbox = await v.inboxBook();
+      final ideas = await v.createNotebook('Ideas');
+      final n = await v.createNote(inbox, base: 'a');
+      final enlace = await v.addImage(n, [1, 2, 3]);
+      expect(enlace, matches(RegExp(r'^!\[\]\(a-img-\d+\.jpg\)$')));
+      n.body = 'foto\n$enlace\n';
+      await v.save(n);
+      await v.fs.write('_bandeja/ab-img-1.jpg', 'de otra nota');
+
+      final moved = await v.moveNote(n, ideas);
+      final img = enlace.substring(4, enlace.length - 1);
+      expect(File('${root.path}/${ideas.dir}/$img').readAsBytesSync(), [
+        1,
+        2,
+        3,
+      ]);
+      expect(File('${root.path}/_bandeja/ab-img-1.jpg').existsSync(), isTrue);
+      await v.trashNote(moved);
+      expect(File('${root.path}/_papelera/$img').existsSync(), isTrue);
+    },
+  );
+
   test('mover nota: se lleva su audio y evita choques de nombre', () async {
     final root = await Directory.systemTemp.createTemp('chispa');
     addTearDown(() => root.delete(recursive: true));

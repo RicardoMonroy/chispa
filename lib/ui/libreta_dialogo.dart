@@ -19,12 +19,19 @@ typedef CambioLibreta = ({
   bool quitarImagen,
 });
 
-/// Foto → JPEG de 600 px de ancho como máximo: la portada mide ~160 px y la carpeta se sincroniza.
-Future<Uint8List> portadaJpg(Uint8List bytes) async {
+/// Foto → JPEG de `ancho` px como máximo, para no cargar la carpeta sincronizada.
+/// La portada mide ~160 px: 600 basta.
+Future<Uint8List> portadaJpg(
+  Uint8List bytes, {
+  int ancho = 600,
+  int calidad = 82,
+}) async {
   final desc = await ui.ImageDescriptor.encoded(
     await ui.ImmutableBuffer.fromUint8List(bytes),
   );
-  final codec = await desc.instantiateCodec(targetWidth: min(desc.width, 600));
+  final codec = await desc.instantiateCodec(
+    targetWidth: min(desc.width, ancho),
+  );
   final frame = (await codec.getNextFrame()).image;
   final rgba = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
   final im = img.Image.fromBytes(
@@ -33,7 +40,7 @@ Future<Uint8List> portadaJpg(Uint8List bytes) async {
     bytes: rgba!.buffer,
     numChannels: 4,
   );
-  return img.encodeJpg(im, quality: 82);
+  return img.encodeJpg(im, quality: calidad);
 }
 
 /// Editar nombre y color de una libreta, o mandarla a la papelera (con confirmación). null si se canceló.

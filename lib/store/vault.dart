@@ -124,6 +124,7 @@ class Vault {
       if (!isCopy) ?note.meta['audio'],
       // Los de la copia llevan su propio nombre: si no tiene trazos propios, no existen y se omiten.
       if (note.tipo == 'mano') ...['$base.ink.json', '$base.svg'],
+      ...await _images(dir, base),
     ]);
   }
 
@@ -242,17 +243,39 @@ class Vault {
     String? name;
     if (jpg != null) {
       name = 'portada-${DateTime.now().millisecondsSinceEpoch}.jpg';
-      final tmp = File(_posix.join(Directory.systemTemp.path, name));
-      await tmp.writeAsBytes(jpg);
-      try {
-        await fs.importFile(tmp.path, _posix.join(book.dir, name));
-      } finally {
-        tmp.delete().ignore();
-      }
+      await _writeBytes(_posix.join(book.dir, name), jpg);
     }
     await _writeMeta(book, {'portada': name});
     return Notebook(book.dir, book.name, book.color, name);
   }
+
+  /// `fs` solo escribe texto: los binarios pasan por un archivo temporal.
+  Future<void> _writeBytes(String path, List<int> bytes) async {
+    final tmp = File(
+      _posix.join(Directory.systemTemp.path, _posix.basename(path)),
+    );
+    await tmp.writeAsBytes(bytes);
+    try {
+      await fs.importFile(tmp.path, path);
+    } finally {
+      tmp.delete().ignore();
+    }
+  }
+
+  /// Guarda una imagen junto a la nota como `<nota>-img-<ms>.jpg` y devuelve el enlace markdown.
+  /// El prefijo la ata a la nota: viaja con ella al moverla y a la papelera.
+  Future<String> addImage(Note note, List<int> jpg) async {
+    final base = _posix.basenameWithoutExtension(note.path);
+    final name = '$base-img-${DateTime.now().millisecondsSinceEpoch}.jpg';
+    await _writeBytes(_posix.join(_posix.dirname(note.path), name), jpg);
+    return '![](${name.contains(' ') ? '<$name>' : name})';
+  }
+
+  /// Imágenes insertadas en la nota `base` dentro de `dir`.
+  Future<List<String>> _images(String dir, String base) async => [
+    for (final e in await fs.list(dir))
+      if (!e.isDir && e.name.startsWith('$base-img-')) e.name,
+  ];
 
   /// Archivo local de la portada para mostrarla: directo en escritorio; en Android, copia en caché.
   Future<File?> coverFile(Notebook book) async {
@@ -326,7 +349,9 @@ class Vault {
       throw StateError('Resuelve el conflicto antes de mover esta nota');
     }
     final audio = note.meta['audio'];
+    final images = await _images(dir, base);
     Map<String, String> plan(String nb) => {
+      for (final i in images) i: '$nb${i.substring(base.length)}',
       '$base.md': '$nb.md',
       // ignore: use_null_aware_elements (el valor también usa `audio`)
       if (audio != null) audio: '$nb${_posix.extension(audio)}',
@@ -353,11 +378,12 @@ class Vault {
     final moved = Note(
       path: _posix.join(to.dir, '$nb.md'),
       meta: {...note.meta, if (audio != null) 'audio': plan(nb)[audio]!},
-      body: note.tipo == 'mano'
-          ? note.body.replaceAll('$base.svg', '$nb.svg')
-          : note.body,
+      body: note.body
+          .replaceAll('$base.svg', '$nb.svg')
+          .replaceAll('$base-img-', '$nb-img-'),
     );
-    if (nb != base) await save(moved); // el enlace al audio o al SVG cambió
+    // Cambió el enlace al audio, al SVG o a las imágenes.
+    if (nb != base) await save(moved);
     return moved;
   }
 

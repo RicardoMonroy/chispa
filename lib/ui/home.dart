@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:file_picker/file_picker.dart';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
@@ -13,6 +15,7 @@ import '../ink/ink_editor.dart';
 import '../voz/audio_bar.dart';
 import '../voz/dictado.dart';
 import '../voz/whisper.dart';
+import 'barra_md.dart';
 import 'buscar.dart';
 import 'cover.dart';
 import 'libreta_dialogo.dart';
@@ -918,6 +921,7 @@ class _NoteEditorState extends State<NoteEditor> {
       ..meta.addAll(n.meta);
     final sel = _ctrl.selection;
     _ctrl.text = n.body;
+    _largo = n.body.length;
     if (sel.isValid && sel.end <= n.body.length) _ctrl.selection = sel;
     setState(() {});
   });
@@ -928,9 +932,51 @@ class _NoteEditorState extends State<NoteEditor> {
     _sub; // suscribir desde que se abre
   }
 
-  void _onEdit(String v) {
-    widget.note.body = v;
+  late int _largo = _ctrl.text.length;
+
+  void _onEdit(String _) {
+    final lista = continuarLista(_ctrl.value, _largo);
+    if (lista != null) _ctrl.value = lista;
+    _largo = _ctrl.text.length;
+    widget.note.body = _ctrl.text;
     _changed();
+  }
+
+  bool _subiendo = false;
+
+  /// Elige una imagen, la reduce a 1600 px y la enlaza en su propia línea donde está el cursor.
+  Future<void> _insertarImagen() async {
+    final f = await FilePicker.pickFiles(type: FileType.image);
+    if (f.isEmpty) return;
+    setState(() => _subiendo = true);
+    try {
+      final jpg = await portadaJpg(
+        await f.first.readAsBytes(),
+        ancho: 1600,
+        calidad: 85,
+      );
+      final enlace = await widget.vault.addImage(widget.note, jpg);
+      final v = _ctrl.value;
+      final c = v.selection.isValid ? v.selection.start : v.text.length;
+      final antes = c == 0 || v.text[c - 1] == '\n' ? '' : '\n';
+      _ctrl.value = envolver(
+        TextEditingValue(
+          text: v.text,
+          selection: TextSelection.collapsed(offset: c),
+        ),
+        '$antes$enlace\n',
+        '',
+      );
+      _onEdit(_ctrl.text);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('No se pudo insertar la imagen: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _subiendo = false);
+    }
   }
 
   /// Cuerpo o título cambiaron: guardar en un momento.
@@ -1027,6 +1073,12 @@ class _NoteEditorState extends State<NoteEditor> {
               n.meta['titulo'] == null,
         ),
         Expanded(child: cuerpo),
+        if (!_preview)
+          BarraMd(
+            ctrl: _ctrl,
+            onEdit: () => _onEdit(_ctrl.text),
+            onImagen: _subiendo ? null : _insertarImagen,
+          ),
       ],
     );
   }
