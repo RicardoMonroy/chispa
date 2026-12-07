@@ -106,15 +106,44 @@ class Vault {
   }
 
   /// Nunca borra: mueve la nota (y su audio, si tiene) a `_papelera/`.
+  /// Una copia en conflicto se va sola: su audio y sus trazos son los de la nota original.
   Future<void> trashNote(Note note) async {
-    if (!await fs.exists(trash)) await fs.mkdir(trash);
     final dir = _posix.dirname(note.path);
     final base = _posix.basenameWithoutExtension(note.path);
-    final files = [
+    final original = conflictOf(note.path);
+    final isCopy = original != null && await fs.exists(original);
+    await _toTrash(dir, [
       _posix.basename(note.path),
-      ?note.meta['audio'],
-      if (note.tipo == 'mano') ...['$base.ink.json', '$base.svg'],
-    ];
+      if (!isCopy) ...[
+        ?note.meta['audio'],
+        if (note.tipo == 'mano') ...['$base.ink.json', '$base.svg'],
+      ],
+    ]);
+  }
+
+  /// Copias que crea el sincronizador cuando dos dispositivos editan la misma nota:
+  /// Syncthing (`x.sync-conflict-20261206-143200-ABCDEFG`), Drive/OneDrive (`x (1)`),
+  /// Dropbox/Nextcloud (`x (conflicted copy …)`, `x (copia en conflicto …)`), rclone bisync (`x.conflict1`).
+  static final _conflicto = RegExp(
+    r'^(.+?)(?:\.sync-conflict-\d{8}-\d{6}-\w+| \(\d+\)| \([^)]*conflict[^)]*\)|\.conflict\d+)$',
+    caseSensitive: false,
+  );
+
+  /// Si `path` tiene nombre de copia en conflicto, la ruta de la nota original; si no, null.
+  static String? conflictOf(String path) {
+    final m = _conflicto.firstMatch(_posix.basenameWithoutExtension(path));
+    return m == null ? null : _posix.join(_posix.dirname(path), '${m[1]}.md');
+  }
+
+  /// Resuelve un conflicto quedándose con la copia: la original va a la papelera y la copia toma su nombre.
+  Future<void> keepConflict(Note copy) async {
+    final original = conflictOf(copy.path)!;
+    await _toTrash(_posix.dirname(original), [_posix.basename(original)]);
+    await fs.move(copy.path, original);
+  }
+
+  Future<void> _toTrash(String dir, List<String> files) async {
+    if (!await fs.exists(trash)) await fs.mkdir(trash);
     for (final name in files) {
       final from = _posix.join(dir, name);
       if (!await fs.exists(from)) continue;

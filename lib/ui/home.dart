@@ -175,6 +175,17 @@ class _HomeState extends State<Home> {
     _snack('Nota movida a _papelera');
   }
 
+  Future<void> _keep(Note copy) async {
+    try {
+      await vault.keepConflict(copy);
+    } catch (e) {
+      _snack('No se pudo resolver el conflicto: $e');
+      return;
+    }
+    await _openBook(_book!);
+    _snack('Versión conservada. La otra quedó en _papelera');
+  }
+
   void _snack(String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
@@ -249,6 +260,7 @@ class _HomeState extends State<Home> {
                 selected: _note,
                 onOpen: (n) => setState(() => _note = n),
                 onTrash: _trash,
+                onKeep: _keep,
                 onRetry: dictadoDisponible ? _retry : null,
               ),
               floatingActionButton: _book == null
@@ -344,6 +356,10 @@ class _HomeState extends State<Home> {
             : null,
         onTrash: (n) async {
           await _trash(n);
+          setLocal(() {});
+        },
+        onKeep: (n) async {
+          await _keep(n);
           setLocal(() {});
         },
       ),
@@ -456,12 +472,14 @@ class _NotesList extends StatelessWidget {
     required this.selected,
     required this.onOpen,
     required this.onTrash,
+    required this.onKeep,
     this.onRetry,
   });
   final List<Note> notes;
   final Note? selected;
   final ValueChanged<Note> onOpen;
   final ValueChanged<Note> onTrash;
+  final ValueChanged<Note> onKeep;
   final ValueChanged<Note>? onRetry;
 
   @override
@@ -469,12 +487,15 @@ class _NotesList extends StatelessWidget {
     if (notes.isEmpty) {
       return Center(child: Text('Libreta vacía', style: elite(size: 15)));
     }
+    final paths = {for (final n in notes) n.path};
     return ListView.separated(
       itemCount: notes.length,
       separatorBuilder: (_, _) => const Divider(height: 1),
       itemBuilder: (_, i) {
         final n = notes[i];
         final d = n.editada;
+        final original = Vault.conflictOf(n.path);
+        final conflict = original != null && paths.contains(original);
         return ListTile(
           selected: n == selected,
           selectedTileColor: Ruido.superficie,
@@ -484,16 +505,21 @@ class _NotesList extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
           ),
-          subtitle: Text(
-            '${d == null ? '' : '${d.day}/${d.month}/${d.year} · '}${n.tipo}'
-            '${switch (n.meta['transcripcion']) {
-              'pendiente' => ' · transcribiendo…',
-              'error' => ' · sin transcripción',
-              'vacia' => ' · sin voz detectada',
-              _ => '',
-            }}',
-            style: elite(),
-          ),
+          subtitle: conflict
+              ? Text(
+                  'conflicto · otra versión de ${original.split('/').last}',
+                  style: elite(color: Ruido.sangre),
+                )
+              : Text(
+                  '${d == null ? '' : '${d.day}/${d.month}/${d.year} · '}${n.tipo}'
+                  '${switch (n.meta['transcripcion']) {
+                    'pendiente' => ' · transcribiendo…',
+                    'error' => ' · sin transcripción',
+                    'vacia' => ' · sin voz detectada',
+                    _ => '',
+                  }}',
+                  style: elite(),
+                ),
           onTap: () => onOpen(n),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
@@ -505,8 +531,16 @@ class _NotesList extends StatelessWidget {
                   icon: const Icon(Icons.refresh, size: 20),
                   onPressed: () => onRetry!(n),
                 ),
+              if (conflict)
+                IconButton(
+                  tooltip: 'Quedarme con esta versión',
+                  icon: const Icon(Icons.check, size: 20),
+                  onPressed: () => onKeep(n),
+                ),
               IconButton(
-                tooltip: 'Mover a la papelera',
+                tooltip: conflict
+                    ? 'Descartar esta versión'
+                    : 'Mover a la papelera',
                 icon: const Icon(Icons.delete_outline, size: 20),
                 onPressed: () => onTrash(n),
               ),

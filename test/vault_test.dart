@@ -100,4 +100,52 @@ void main() {
       );
     }
   });
+
+  test('copias en conflicto: se reconocen por nombre', () {
+    for (final copy in [
+      'Ideas/2026-12-06-1432.sync-conflict-20261206-143200-ABCDEFG.md',
+      'Ideas/2026-12-06-1432 (1).md',
+      "Ideas/2026-12-06-1432 (Ricardo's conflicted copy 2026-12-06).md",
+      'Ideas/2026-12-06-1432 (copia en conflicto de Pixel 2026-12-06).md',
+      'Ideas/2026-12-06-1432.conflict1.md',
+    ]) {
+      expect(Vault.conflictOf(copy), 'Ideas/2026-12-06-1432.md', reason: copy);
+    }
+    expect(Vault.conflictOf('Ideas/2026-12-06-1432.md'), isNull);
+    expect(Vault.conflictOf('Ideas/2026-12-06-1432-2.md'), isNull);
+  });
+
+  test('conflicto: descartar la copia no se lleva el audio; conservarla reemplaza la original', () async {
+    final root = await Directory.systemTemp.createTemp('chispa');
+    addTearDown(() => root.delete(recursive: true));
+    final v = Vault(IoFs(root.path));
+    final inbox = await v.inboxBook();
+    final n = await v.createNote(
+      inbox,
+      tipo: 'dictado',
+      base: 'a',
+      meta: {'audio': 'a.m4a'},
+    );
+    await v.fs.write('_bandeja/a.m4a', 'audio');
+    final copyText = n.serialize().replaceFirst(
+      RegExp(r'\n---\n.*$', dotAll: true),
+      '\n---\nversión del teléfono',
+    );
+    await v.fs.write('_bandeja/a (1).md', copyText);
+    await v.fs.write(
+      '_bandeja/a.sync-conflict-20261206-143200-ABCDEFG.md',
+      copyText,
+    );
+
+    final notes = await v.notes(inbox);
+    await v.trashNote(notes.firstWhere((x) => x.path.contains('(1)')));
+    expect(File('${root.path}/_bandeja/a.m4a').existsSync(), isTrue);
+
+    await v.keepConflict(
+      notes.firstWhere((x) => x.path.contains('sync-conflict')),
+    );
+    expect(await v.fs.read('_bandeja/a.md'), contains('versión del teléfono'));
+    expect(File('${root.path}/_papelera/a.md').existsSync(), isTrue);
+    expect((await v.notes(inbox)).map((x) => x.path), ['_bandeja/a.md']);
+  });
 }
