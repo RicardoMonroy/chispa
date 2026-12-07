@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -29,11 +31,29 @@ android {
         versionName = flutter.versionName
     }
 
+    // Firma de release: android/key.properties (fuera de git) apunta al keystore.
+    // Sin ese archivo, release se firma con la llave de depuración: sirve para probar, no para distribuir.
+    val firma = rootProject.file("key.properties")
+    signingConfigs {
+        if (firma.exists()) {
+            val p = Properties().apply { firma.inputStream().use { load(it) } }
+            create("release") {
+                storeFile = file(p.getProperty("storeFile"))
+                storePassword = p.getProperty("storePassword")
+                keyAlias = p.getProperty("keyAlias")
+                keyPassword = p.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = if (firma.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.warn("Sin android/key.properties: el APK de release va firmado con la llave de depuración.")
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
