@@ -18,7 +18,7 @@ class Notebook {
   final String dir;
   final String name;
 
-  /// Color de portada: 'fotocopia' | 'sangre' | 'negro'.
+  /// Estilo de portada (ver `portadas` en lib/ui/portadas.dart): 'fotocopia', 'sangre', 'cromo'…
   final String color;
 
   /// Imagen de portada dentro de la carpeta (`portada-….jpg`), o null.

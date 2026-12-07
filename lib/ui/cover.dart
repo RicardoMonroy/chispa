@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../store/vault.dart';
 import '../theme.dart';
+import 'portadas.dart';
 
 /// Portada de libreta: hoja fotocopiada con cinta, rotación leve (≤2°) estable por nombre.
 class NotebookCover extends StatelessWidget {
@@ -26,11 +27,8 @@ class NotebookCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (bg, tapeBg, tapeFg) = switch (book.color) {
-      'sangre' => (Ruido.sangre, Ruido.negro, Ruido.fotocopia),
-      'negro' => (Ruido.superficie, Ruido.sangre, Ruido.negro),
-      _ => (Ruido.fotocopia, Ruido.sangre, Ruido.negro),
-    };
+    final estilo = portadaDe(book.color);
+    final (tapeBg, tapeFg) = (estilo.cintaFondo, estilo.cintaTexto);
     final angle = (book.name.hashCode % 5 - 2) * pi / 180;
     final reduceMotion = MediaQuery.of(context).disableAnimations;
     return Semantics(
@@ -39,7 +37,7 @@ class NotebookCover extends StatelessWidget {
       child: Transform.rotate(
         angle: angle,
         child: Material(
-          color: bg,
+          color: estilo.fondo,
           clipBehavior: Clip.antiAlias,
           child: Ink(
             decoration: BoxDecoration(
@@ -50,42 +48,45 @@ class NotebookCover extends StatelessWidget {
                       fit: BoxFit.cover,
                     ),
             ),
-            child: InkWell(
-              onTap: onTap,
-              onLongPress: onLongPress,
-              splashFactory: reduceMotion ? NoSplash.splashFactory : null,
-              child: Padding(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Container(
-                      color: tapeBg,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      child: Text(
-                        book.name.toUpperCase(),
-                        style: anton(size: 18, color: tapeFg),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    if (count != null)
-                      Text(
-                        '$count',
-                        style: elite(
-                          size: 13,
-                          color: bg == Ruido.superficie
-                              ? Ruido.toner
-                              : Ruido.negro,
+            child: Stack(
+              children: [
+                if (imagen == null) FondoPortada(book.color),
+                InkWell(
+                  onTap: onTap,
+                  onLongPress: onLongPress,
+                  splashFactory: reduceMotion ? NoSplash.splashFactory : null,
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Container(
+                          color: tapeBg,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          child: Text(
+                            book.name.toUpperCase(),
+                            style: anton(size: 18, color: tapeFg),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
                         ),
-                      ),
-                  ],
+                        if (count != null)
+                          Text(
+                            '$count',
+                            style: elite(
+                              size: 13,
+                              color: estilo.clara ? Ruido.negro : Ruido.toner,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
         ),

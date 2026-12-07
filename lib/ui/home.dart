@@ -21,6 +21,7 @@ import 'barra_md.dart';
 import 'buscar.dart';
 import 'cover.dart';
 import 'libreta_dialogo.dart';
+import 'portadas.dart';
 import 'titulo.dart';
 
 /// Escritorio (≥900 px): tres columnas, libretas · notas · editor.
@@ -1001,20 +1002,12 @@ class _BookTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final swatch = switch (book.color) {
-      'sangre' => Ruido.sangre,
-      'negro' => Ruido.borde,
-      _ => Ruido.fotocopia,
-    };
-    final portada = Container(
+    final portada = SizedBox(
       width: 28,
       height: 36,
-      decoration: BoxDecoration(
-        color: swatch,
-        image: imagen == null
-            ? null
-            : DecorationImage(image: FileImage(imagen!), fit: BoxFit.cover),
-      ),
+      child: imagen == null
+          ? FondoPortada(book.color)
+          : Image.file(imagen!, fit: BoxFit.cover),
     );
     final tile = Material(
       color: selected ? Ruido.superficie : Colors.transparent,
