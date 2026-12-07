@@ -17,6 +17,61 @@ bool get dictadoDisponible => Platform.isAndroid;
 Future<bool> takeDictarLaunch() async =>
     dictadoDisponible && (await _voz.invokeMethod<bool>('takeDictar') ?? false);
 
+/// Lo compartido a Chispa desde otra app ({audio: ruta local?, text: texto?}), o null. Se consume una sola vez.
+Future<Map<Object?, Object?>?> takeShare() async => dictadoDisponible
+    ? _voz.invokeMethod<Map<Object?, Object?>>('takeShare')
+    : null;
+
+/// Guarda en la Bandeja lo compartido. Audio sin transcripción (p. ej. de la Grabadora) se transcribe aquí.
+Future<Note> guardarCompartido(
+  Vault vault,
+  Map<Object?, Object?> share, {
+  VoidCallback? onTranscribed,
+}) async {
+  final book = await vault.inboxBook();
+  final base = await vault.freeStamp(book.dir);
+  final local = share['audio'] as String?;
+  final text = (share['text'] as String? ?? '').trim();
+  if (local == null) {
+    final n = await vault.createNote(book, base: base);
+    n.body = text;
+    await vault.save(n);
+    return n;
+  }
+  final audio = '$base${local.substring(local.lastIndexOf('.'))}';
+  try {
+    await vault.fs.importFile(local, '${book.dir}/$audio');
+  } finally {
+    File(local).delete().ignore();
+  }
+  final n = await vault.createNote(
+    book,
+    tipo: 'dictado',
+    base: base,
+    meta: {
+      'audio': audio,
+      'transcripcion': text.isEmpty ? 'pendiente' : 'lista',
+    },
+  );
+  if (text.isNotEmpty) {
+    n.body = text;
+    await vault.save(n);
+    return n;
+  }
+  unawaited(
+    reintentar(vault, n)
+        .catchError((Object e) async {
+          // Formato que el decodificador no abre: el audio queda guardado y se puede reintentar.
+          n.meta['transcripcion'] = 'error';
+          n.meta['error'] = '$e';
+          await vault.save(n);
+          transcritas.add(n);
+        })
+        .whenComplete(() => onTranscribed?.call()),
+  );
+  return n;
+}
+
 /// Hoja de grabación. Devuelve la nota creada en la Bandeja, o null si se canceló.
 ///
 /// Orden: grabar → guardar audio y nota (`transcripcion: pendiente`) → transcribir → actualizar nota.

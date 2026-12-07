@@ -5,10 +5,11 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
-import android.util.Log
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Conversión WAV (PCM 16 kHz mono) ⇄ AAC en .m4a. El .m4a pesa ~16x menos y se reproduce en todos lados. */
 object Audio {
@@ -80,6 +81,8 @@ object Audio {
         dec.configure(fmt, null, null, 0)
         dec.start()
         val pcm = ByteArrayOutputStream()
+        var rate = RATE
+        var ch = 1
         val info = MediaCodec.BufferInfo()
         var inputDone = false
         try {
@@ -109,15 +112,42 @@ object Audio {
                 }
             }
             val outFmt = dec.outputFormat
-            val rate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val ch = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-            // shortcut: solo se esperan audios propios (16 kHz mono); otros formatos requerirían remuestrear.
-            if (rate != RATE || ch != 1) Log.w("Chispa", "Audio $rate Hz x$ch: el reconocedor espera 16 kHz mono")
+            rate = outFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            ch = outFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         } finally {
             dec.stop(); dec.release(); ex.release()
         }
-        out.outputStream().use { it.write(ByteArray(44)); pcm.writeTo(it) }
+        // Audio ajeno (la Grabadora del Pixel graba a 48 kHz estéreo): el reconocedor espera 16 kHz mono.
+        // shortcut: todo en memoria (~6 MB por minuto a 48 kHz estéreo); usar streaming si llegan audios de horas.
+        val mono = if (rate == RATE && ch == 1) pcm.toByteArray() else mono16k(pcm.toByteArray(), rate, ch)
+        out.outputStream().use { it.write(ByteArray(44)); it.write(mono) }
         writeWavHeader(out, RATE)
+    }
+
+    /** PCM de 16 bits intercalado → mono a 16 kHz: promedia canales; al bajar de frecuencia promedia cada ventana (filtra el aliasing), al subir interpola. */
+    fun mono16k(src: ByteArray, rate: Int, ch: Int): ByteArray {
+        val sb = ByteBuffer.wrap(src).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val frames = sb.remaining() / ch
+        val m = FloatArray(frames) { f -> var s = 0f; for (c in 0 until ch) s += sb.get(f * ch + c); s / ch }
+        val n = (frames.toLong() * RATE / rate).toInt()
+        val step = rate.toDouble() / RATE
+        val out = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 0 until n) {
+            val x = i * step
+            val v = if (step > 1) {
+                val a = x.toInt()
+                val b = minOf(((i + 1) * step).toInt(), frames).coerceAtLeast(a + 1)
+                var s = 0f
+                for (j in a until b) s += m[j]
+                s / (b - a)
+            } else {
+                val j = x.toInt()
+                val f = (x - j).toFloat()
+                m[j] + ((if (j + 1 < frames) m[j + 1] else m[j]) - m[j]) * f
+            }
+            out.putShort(v.toInt().coerceIn(-32768, 32767).toShort())
+        }
+        return out.array()
     }
 
     fun writeWavHeader(f: File, rate: Int) {

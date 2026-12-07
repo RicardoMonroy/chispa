@@ -31,11 +31,14 @@ class MainActivity : FlutterActivity() {
     private var appChannel: MethodChannel? = null
     /** Se abrió desde el widget, el tile o el atajo "Dictar" y Dart aún no lo consumió. */
     private var dictarPending = false
+    /** Intent de "Compartir" que Dart aún no consumió. */
+    private var sharePending: Intent? = null
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         val messenger = engine.dartExecutor.binaryMessenger
         dictarPending = intent?.action == ACTION_DICTAR
+        if (esCompartido(intent)) sharePending = intent
 
         MethodChannel(messenger, "chispa/saf").setMethodCallHandler { call, result ->
             when (call.method) {
@@ -108,6 +111,18 @@ class MainActivity : FlutterActivity() {
                     }
                     "cacheDir" -> result.success(cacheDir.path)
                     "takeDictar" -> { result.success(dictarPending); dictarPending = false }
+                    "takeShare" -> {
+                        val i = sharePending
+                        sharePending = null
+                        if (i == null) result.success(null) else io.execute {
+                            try {
+                                val r = leerCompartido(this, i)
+                                main.post { result.success(r) }
+                            } catch (e: Exception) {
+                                main.post { result.error("compartir", e.message ?: e.toString(), null) }
+                            }
+                        }
+                    }
                     else -> result.notImplemented()
                 }
             } catch (e: Exception) {
@@ -151,6 +166,10 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.action == ACTION_DICTAR) appChannel?.invokeMethod("dictar", null)
+        if (esCompartido(intent)) {
+            sharePending = intent
+            appChannel?.invokeMethod("compartir", null)
+        }
     }
 
     @Deprecated("Deprecated in Java")

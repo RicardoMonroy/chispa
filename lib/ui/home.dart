@@ -38,11 +38,13 @@ class _HomeState extends State<Home> {
     super.initState();
     _loadBooks().then((_) async {
       if (await takeDictarLaunch()) _dictar();
+      await _compartido();
     });
     if (dictadoDisponible) {
       // Widget, tile o atajo con la app ya abierta.
       _app.setMethodCallHandler((call) async {
         if (call.method == 'dictar') _dictar();
+        if (call.method == 'compartir') _compartido();
       });
     }
   }
@@ -88,6 +90,39 @@ class _HomeState extends State<Home> {
       if (mounted) _snack('No se pudo guardar el dictado: $e');
     } finally {
       _recording = false;
+    }
+  }
+
+  /// Audio o texto compartido desde otra app: va a la Bandeja.
+  Future<void> _compartido() async {
+    try {
+      final share = await takeShare();
+      if (share == null || !mounted) return;
+      if (share.isEmpty) {
+        _snack('Chispa solo guarda audio o texto compartido.');
+        return;
+      }
+      final n = await guardarCompartido(
+        vault,
+        share,
+        onTranscribed: () {
+          if (mounted) setState(() {});
+        },
+      );
+      final inbox = _books.firstWhere((b) => b.isInbox);
+      if (_book?.dir != inbox.dir) await _openBook(inbox);
+      if (!mounted) return;
+      setState(() {
+        _notes.removeWhere((x) => x.path == n.path);
+        _notes.insert(0, n);
+      });
+      _snack(
+        n.meta['transcripcion'] == 'pendiente'
+            ? 'Audio guardado en la Bandeja. La transcripción llega en un momento.'
+            : 'Guardado en la Bandeja',
+      );
+    } catch (e) {
+      if (mounted) _snack('No se pudo guardar lo compartido: $e');
     }
   }
 
