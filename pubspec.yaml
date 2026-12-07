@@ -23,3 +23,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  # Fuentes empaquetadas: google_fonts las toma de aquí y nunca descarga nada (ver main.dart).
+  assets:
+    - assets/google_fonts/

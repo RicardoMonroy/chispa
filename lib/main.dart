@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -9,7 +10,11 @@ import 'store/vault.dart';
 import 'theme.dart';
 import 'ui/home.dart';
 
-void main() => runApp(const ChispaApp());
+void main() {
+  // Las fuentes van en assets/google_fonts: sin red y sin avisar a Google cada arranque.
+  GoogleFonts.config.allowRuntimeFetching = false;
+  runApp(const ChispaApp());
+}
 
 class ChispaApp extends StatefulWidget {
   const ChispaApp({super.key});

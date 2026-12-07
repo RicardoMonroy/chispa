@@ -95,3 +95,5 @@ El diseño completo y las decisiones están en [docs/concepto.md](docs/concepto.
 ## Licencia
 
 [MIT](LICENSE) © 2026 Ricardo Monroy
+
+Las fuentes de `assets/google_fonts/` conservan su propia licencia, incluida junto a cada una: Anton, Inter y JetBrains Mono (SIL OFL 1.1) y Special Elite (Apache 2.0).
