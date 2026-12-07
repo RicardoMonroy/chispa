@@ -101,62 +101,67 @@ class BarraMd extends StatelessWidget {
   Widget build(BuildContext context) {
     Widget b(IconData i, String tip, VoidCallback? f) =>
         IconButton(tooltip: tip, icon: Icon(i), onPressed: f);
-    return Material(
-      color: Colors.transparent,
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        child: Row(
-          children: [
-            b(
-              Icons.format_bold,
-              'Negrita',
-              () => _aplicar((v) => envolver(v, '**', '**', relleno: 'texto')),
-            ),
-            b(
-              Icons.format_italic,
-              'Cursiva',
-              () => _aplicar((v) => envolver(v, '_', '_', relleno: 'texto')),
-            ),
-            b(
-              Icons.title,
-              'Título',
-              () => _aplicar((v) => alternarLinea(v, '## ')),
-            ),
-            b(
-              Icons.format_list_bulleted,
-              'Lista',
-              () => _aplicar((v) => alternarLinea(v, '- ')),
-            ),
-            b(
-              Icons.checklist,
-              'Tareas',
-              () => _aplicar((v) => alternarLinea(v, '- [ ] ')),
-            ),
-            b(
-              Icons.format_list_numbered,
-              'Lista numerada',
-              () => _aplicar((v) => alternarLinea(v, '1. ')),
-            ),
-            b(
-              Icons.format_quote,
-              'Cita',
-              () => _aplicar((v) => alternarLinea(v, '> ')),
-            ),
-            b(
-              Icons.code,
-              'Código',
-              () => _aplicar((v) => envolver(v, '`', '`', relleno: 'código')),
-            ),
-            b(
-              Icons.link,
-              'Enlace',
-              () => _aplicar(
-                (v) => envolver(v, '[', '](https://)', relleno: 'texto'),
+    // SafeArea: sin teclado, la barra quedaría bajo la barra de gestos de Android.
+    return SafeArea(
+      top: false,
+      child: Material(
+        color: Colors.transparent,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: [
+              b(
+                Icons.format_bold,
+                'Negrita',
+                () =>
+                    _aplicar((v) => envolver(v, '**', '**', relleno: 'texto')),
               ),
-            ),
-            b(Icons.image_outlined, 'Imagen', onImagen),
-          ],
+              b(
+                Icons.format_italic,
+                'Cursiva',
+                () => _aplicar((v) => envolver(v, '_', '_', relleno: 'texto')),
+              ),
+              b(
+                Icons.title,
+                'Título',
+                () => _aplicar((v) => alternarLinea(v, '## ')),
+              ),
+              b(
+                Icons.format_list_bulleted,
+                'Lista',
+                () => _aplicar((v) => alternarLinea(v, '- ')),
+              ),
+              b(
+                Icons.checklist,
+                'Tareas',
+                () => _aplicar((v) => alternarLinea(v, '- [ ] ')),
+              ),
+              b(
+                Icons.format_list_numbered,
+                'Lista numerada',
+                () => _aplicar((v) => alternarLinea(v, '1. ')),
+              ),
+              b(
+                Icons.format_quote,
+                'Cita',
+                () => _aplicar((v) => alternarLinea(v, '> ')),
+              ),
+              b(
+                Icons.code,
+                'Código',
+                () => _aplicar((v) => envolver(v, '`', '`', relleno: 'código')),
+              ),
+              b(
+                Icons.link,
+                'Enlace',
+                () => _aplicar(
+                  (v) => envolver(v, '[', '](https://)', relleno: 'texto'),
+                ),
+              ),
+              b(Icons.image_outlined, 'Imagen', onImagen),
+            ],
+          ),
         ),
       ),
     );
