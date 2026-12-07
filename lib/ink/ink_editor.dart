@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../store/note.dart';
 import '../store/vault.dart';
 import '../theme.dart';
+import '../ui/titulo.dart';
 import 'stroke.dart';
 
 /// Rutas de los archivos de una nota a mano: `x.md` → `x.ink.json` (trazos) y `x.svg` (vista previa).
@@ -152,6 +153,7 @@ class _InkEditorState extends State<InkEditor> {
   Widget build(BuildContext context) {
     return Column(
       children: [
+        TituloNota(note: widget.note, onChanged: _changed),
         Container(
           color: Ruido.superficie,
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),

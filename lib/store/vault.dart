@@ -244,7 +244,7 @@ class Vault {
     if (q.isEmpty) return [];
     return [
       for (final r in await allNotes())
-        if (plain(r.$2.body).contains(q)) r,
+        if (plain(r.$2.searchText).contains(q)) r,
     ];
   }
 

@@ -14,6 +14,7 @@ import '../voz/whisper.dart';
 import 'buscar.dart';
 import 'cover.dart';
 import 'libreta_dialogo.dart';
+import 'titulo.dart';
 
 /// Escritorio (≥900 px): tres columnas, libretas · notas · editor.
 /// Teléfono: portadas → lista → editor, con navegación.
@@ -211,7 +212,7 @@ class _HomeState extends State<Home> {
       n.body = '![trazo](${svg.substring(svg.lastIndexOf('/') + 1)})\n';
       await vault.save(n);
     } else {
-      n.body = '# ';
+      n.body = '';
     }
     if (_book?.dir == b.dir) setState(() => _notes.insert(0, n));
     return n;
@@ -842,6 +843,11 @@ class _NoteEditorState extends State<NoteEditor> {
 
   void _onEdit(String v) {
     widget.note.body = v;
+    _changed();
+  }
+
+  /// Cuerpo o título cambiaron: guardar en un momento.
+  void _changed() {
     _dirty = true;
     widget.onChanged();
     _debounce?.cancel();
@@ -880,14 +886,13 @@ class _NoteEditorState extends State<NoteEditor> {
         controller: _ctrl,
         focusNode: _focus,
         onChanged: _onEdit,
-        autofocus: widget.note.body.trim() == '#',
         maxLines: null,
         expands: true,
         textAlignVertical: TextAlignVertical.top,
         style: const TextStyle(fontSize: 16, height: 1.6),
         decoration: const InputDecoration(
           border: InputBorder.none,
-          hintText: '# Título\n\nEscribe la idea…',
+          hintText: 'Escribe la idea…',
         ),
       ),
     );
@@ -923,10 +928,19 @@ class _NoteEditorState extends State<NoteEditor> {
         ),
       ],
     );
-    if (widget.note.meta['audio'] == null) return cuerpo;
+    final n = widget.note;
     return Column(
       children: [
-        AudioBar(fs: widget.vault.fs, note: widget.note),
+        if (n.meta['audio'] != null) AudioBar(fs: widget.vault.fs, note: n),
+        TituloNota(
+          note: n,
+          onChanged: _changed,
+          // Nota nueva y vacía: se empieza por el título.
+          autofocus:
+              n.tipo == 'texto' &&
+              n.body.trim().isEmpty &&
+              n.meta['titulo'] == null,
+        ),
         Expanded(child: cuerpo),
       ],
     );

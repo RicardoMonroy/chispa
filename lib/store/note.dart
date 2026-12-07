@@ -13,11 +13,22 @@ class Note {
 
   String get id => meta['id'] ?? path;
   String get tipo => meta['tipo'] ?? 'texto';
+
+  /// Lo que se busca: título y cuerpo.
+  String get searchText => '${meta['titulo'] ?? ''}\n$body';
+
   /// En hora local: el texto trae zona (-06:00) y tryParse lo convertiría a UTC (después de las 18:00 sería mañana).
   DateTime? get editada => DateTime.tryParse(meta['editada'] ?? '')?.toLocal();
 
-  /// Título: el primer `# encabezado`, o la primera línea, o el nombre del archivo.
+  /// Título: `titulo:` del frontmatter si el usuario lo escribió; si no, el primer `# encabezado`,
+  /// la primera línea o el nombre del archivo.
   String get title {
+    final t = meta['titulo']?.trim() ?? '';
+    return t.isNotEmpty ? t : autoTitle;
+  }
+
+  /// El título que tendría sin `titulo:` (se muestra como sugerencia en el campo).
+  String get autoTitle {
     for (final line in body.split('\n')) {
       final t = line.trim();
       // Se saltan las imágenes (la vista de una nota a mano).

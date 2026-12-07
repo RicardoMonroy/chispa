@@ -203,4 +203,14 @@ void main() {
     final inbox = await v.inboxBook();
     expect(() => v.trashNotebook(inbox), throwsStateError);
   });
+
+  test('título: el del frontmatter manda; si no, el automático', () {
+    final n = Note.create('Ideas/a.md', tipo: 'mano')..body = '![trazo](a.svg)';
+    expect(n.title, 'a');
+    n.meta['titulo'] = 'Mapa: eventos # 2';
+    final back = Note.parse(n.path, n.serialize());
+    expect(back.title, 'Mapa: eventos # 2');
+    expect(back.autoTitle, 'a');
+    expect(Vault.plain(back.searchText), contains('mapa'));
+  });
 }

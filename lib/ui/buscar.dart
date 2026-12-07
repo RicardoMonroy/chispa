@@ -32,7 +32,7 @@ class _BuscarPageState extends State<BuscarPage> {
         ? const <(Notebook, Note)>[]
         : [
             for (final r in _todas!)
-              if (Vault.plain(r.$2.body).contains(q)) r,
+              if (Vault.plain(r.$2.searchText).contains(q)) r,
           ];
     return Scaffold(
       appBar: AppBar(
