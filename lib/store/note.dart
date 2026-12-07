@@ -13,7 +13,8 @@ class Note {
 
   String get id => meta['id'] ?? path;
   String get tipo => meta['tipo'] ?? 'texto';
-  DateTime? get editada => DateTime.tryParse(meta['editada'] ?? '');
+  /// En hora local: el texto trae zona (-06:00) y tryParse lo convertiría a UTC (después de las 18:00 sería mañana).
+  DateTime? get editada => DateTime.tryParse(meta['editada'] ?? '')?.toLocal();
 
   /// Título: el primer `# encabezado`, o la primera línea, o el nombre del archivo.
   String get title {

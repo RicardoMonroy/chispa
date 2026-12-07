@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../store/note.dart';
@@ -39,9 +40,13 @@ class _HomeState extends State<Home> {
 
   static const _app = MethodChannel('chispa/app');
 
+  /// Al volver a la app (o al enfocar la ventana) se relee la carpeta: el sincronizador pudo cambiarla.
+  late final _vida = AppLifecycleListener(onResume: _refresh);
+
   @override
   void initState() {
     super.initState();
+    _vida;
     _loadBooks().then((_) async {
       if (await takeDictarLaunch()) _dictar();
       await _compartido();
@@ -140,6 +145,39 @@ class _HomeState extends State<Home> {
       );
     } catch (e) {
       if (mounted) _snack('No se pudo guardar lo compartido: $e');
+    }
+  }
+
+  @override
+  void dispose() {
+    _vida.dispose();
+    super.dispose();
+  }
+
+  /// Relee libretas y notas. La nota abierta conserva su objeto: el editor puede tener texto sin guardar.
+  Future<void> _refresh() async {
+    if (_book == null) return _loadBooks();
+    try {
+      final books = await vault.notebooks();
+      final b = books.firstWhere(
+        (x) => x.dir == _book!.dir,
+        orElse: () => books.first,
+      );
+      final notes = [
+        for (final n in await vault.notes(b))
+          n.path == _note?.path ? _note! : n,
+      ];
+      if (!mounted) return;
+      setState(() {
+        _books = books;
+        _book = b;
+        _notes = notes;
+        if (_note != null && !notes.contains(_note)) {
+          _note = notes.isEmpty ? null : notes.first;
+        }
+      });
+    } catch (e) {
+      if (mounted) _snack('No se pudo releer la carpeta: $e');
     }
   }
 
@@ -349,6 +387,11 @@ class _HomeState extends State<Home> {
     title: const Text('CHISPA'),
     actions: [
       IconButton(
+        tooltip: 'Actualizar',
+        onPressed: _refresh,
+        icon: const Icon(Icons.refresh),
+      ),
+      IconButton(
         tooltip: 'Buscar',
         onPressed: _buscar,
         icon: const Icon(Icons.search),
@@ -495,33 +538,39 @@ class _HomeState extends State<Home> {
             ),
         ],
       ),
-      body: _NotesList(
-        notes: _notes,
-        selected: null,
-        onOpen: (n) async {
-          await _push(n);
+      body: RefreshIndicator(
+        onRefresh: () async {
+          await _refresh();
           setLocal(() {});
         },
-        onRetry: _transcribe
-            ? (n) async {
-                final f = _retry(n);
-                setLocal(() {});
-                await f;
-                setLocal(() {});
-              }
-            : null,
-        onTrash: (n) async {
-          await _trash(n);
-          setLocal(() {});
-        },
-        onMove: (n) async {
-          await _move(n);
-          setLocal(() {});
-        },
-        onKeep: (n) async {
-          await _keep(n);
-          setLocal(() {});
-        },
+        child: _NotesList(
+          notes: _notes,
+          selected: null,
+          onOpen: (n) async {
+            await _push(n);
+            setLocal(() {});
+          },
+          onRetry: _transcribe
+              ? (n) async {
+                  final f = _retry(n);
+                  setLocal(() {});
+                  await f;
+                  setLocal(() {});
+                }
+              : null,
+          onTrash: (n) async {
+            await _trash(n);
+            setLocal(() {});
+          },
+          onMove: (n) async {
+            await _move(n);
+            setLocal(() {});
+          },
+          onKeep: (n) async {
+            await _keep(n);
+            setLocal(() {});
+          },
+        ),
       ),
       floatingActionButton: _NewButtons(
         onNew: (mano) async {
@@ -653,7 +702,13 @@ class _NotesList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (notes.isEmpty) {
-      return Center(child: Text('Libreta vacía', style: elite(size: 15)));
+      // Desplazable para que "deslizar para actualizar" funcione aunque esté vacía.
+      return ListView(
+        children: [
+          const SizedBox(height: 160),
+          Center(child: Text('Libreta vacía', style: elite(size: 15))),
+        ],
+      );
     }
     final paths = {for (final n in notes) n.path};
     return ListView.separated(
@@ -756,6 +811,16 @@ class NoteEditor extends StatefulWidget {
 
 class _NoteEditorState extends State<NoteEditor> {
   late final _ctrl = TextEditingController(text: widget.note.body);
+  final _focus = FocusNode();
+
+  /// Las notas con texto abren en vista previa; las nuevas, en edición.
+  late bool _preview = !const ['', '#'].contains(widget.note.body.trim());
+
+  void _modo(bool preview) {
+    setState(() => _preview = preview);
+    if (!preview) _focus.requestFocus();
+  }
+
   Timer? _debounce;
   bool _dirty = false;
   late final StreamSubscription<Note> _sub = transcritas.stream.listen((n) {
@@ -803,6 +868,7 @@ class _NoteEditorState extends State<NoteEditor> {
     _debounce?.cancel();
     _save();
     _ctrl.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
@@ -812,6 +878,7 @@ class _NoteEditorState extends State<NoteEditor> {
       padding: const EdgeInsets.fromLTRB(28, 16, 28, 0),
       child: TextField(
         controller: _ctrl,
+        focusNode: _focus,
         onChanged: _onEdit,
         autofocus: widget.note.body.trim() == '#',
         maxLines: null,
@@ -824,12 +891,95 @@ class _NoteEditorState extends State<NoteEditor> {
         ),
       ),
     );
-    if (widget.note.meta['audio'] == null) return editor;
+    final cuerpo = Stack(
+      children: [
+        Positioned.fill(
+          child: _preview
+              ? GestureDetector(
+                  // Tocar el texto pasa a edición.
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _modo(false),
+                  child: Markdown(
+                    data: widget.note.body,
+                    padding: const EdgeInsets.fromLTRB(28, 16, 56, 32),
+                    styleSheet: _estiloMd,
+                    // Las imágenes (p. ej. el SVG de una nota a mano) se muestran como texto.
+                    imageBuilder: (uri, _, alt) =>
+                        Text('[${alt ?? uri}]', style: elite()),
+                  ),
+                )
+              : editor,
+        ),
+        Positioned(
+          top: 4,
+          right: 4,
+          child: IconButton(
+            tooltip: _preview ? 'Editar' : 'Vista previa',
+            onPressed: () => _modo(!_preview),
+            icon: Icon(
+              _preview ? Icons.edit_outlined : Icons.visibility_outlined,
+            ),
+          ),
+        ),
+      ],
+    );
+    if (widget.note.meta['audio'] == null) return cuerpo;
     return Column(
       children: [
         AudioBar(fs: widget.vault.fs, note: widget.note),
-        Expanded(child: editor),
+        Expanded(child: cuerpo),
       ],
     );
   }
 }
+
+const _texto = TextStyle(fontSize: 16, height: 1.6, color: Ruido.fotocopia);
+
+/// Markdown con la identidad: Inter para leer, Anton en títulos, JetBrains Mono en código, Sangre en enlaces y citas.
+/// Todo estilo con color va aquí: el paquete rellena lo que falte con el tema claro de flutter/material, que no es el de la app.
+final _estiloMd = MarkdownStyleSheet(
+  p: _texto,
+  h4: _texto.copyWith(fontWeight: FontWeight.w700),
+  h5: _texto.copyWith(fontWeight: FontWeight.w700),
+  h6: _texto.copyWith(fontWeight: FontWeight.w700, color: Ruido.toner),
+  del: _texto.copyWith(
+    decoration: TextDecoration.lineThrough,
+    decorationColor: Ruido.fotocopia,
+  ),
+  tableHead: _texto.copyWith(fontWeight: FontWeight.w700),
+  tableBody: _texto,
+  tableBorder: TableBorder.all(color: Ruido.borde),
+  checkbox: _texto.copyWith(color: Ruido.sangre),
+  h1: anton(size: 30),
+  h2: anton(size: 24),
+  h3: const TextStyle(
+    fontSize: 18,
+    fontWeight: FontWeight.w700,
+    color: Ruido.fotocopia,
+  ),
+  a: const TextStyle(
+    color: Ruido.sangre,
+    decoration: TextDecoration.underline,
+    decorationColor: Ruido.sangre,
+  ),
+  strong: const TextStyle(fontWeight: FontWeight.w700),
+  em: const TextStyle(fontStyle: FontStyle.italic),
+  listBullet: _texto.copyWith(color: Ruido.sangre),
+  code: mono(size: 14).copyWith(backgroundColor: Ruido.superficie),
+  codeblockPadding: const EdgeInsets.all(12),
+  codeblockDecoration: BoxDecoration(
+    color: Ruido.superficie,
+    borderRadius: BorderRadius.circular(4),
+  ),
+  blockquote: _texto.copyWith(color: Ruido.toner),
+  blockquotePadding: const EdgeInsets.only(left: 14),
+  blockquoteDecoration: const BoxDecoration(
+    border: Border(left: BorderSide(color: Ruido.sangre, width: 3)),
+  ),
+  horizontalRuleDecoration: const BoxDecoration(
+    border: Border(top: BorderSide(color: Ruido.borde)),
+  ),
+  pPadding: const EdgeInsets.only(bottom: 8),
+  h1Padding: const EdgeInsets.only(bottom: 8),
+  h2Padding: const EdgeInsets.only(top: 8, bottom: 4),
+);
