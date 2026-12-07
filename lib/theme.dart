@@ -11,7 +11,7 @@ abstract final class Ruido {
   static const borde = Color(0xFF2A2A28);
 }
 
-// shortcut: google_fonts descarga las fuentes en el primer arranque; empaquetarlas en assets antes de publicar (uso sin red).
+// Las fuentes vienen en assets/google_fonts (ver main.dart): no se descargan.
 TextStyle anton({double size = 20, Color color = Ruido.fotocopia}) =>
     GoogleFonts.anton(fontSize: size, color: color, letterSpacing: 0.5);
 

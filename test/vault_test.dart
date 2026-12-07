@@ -6,6 +6,7 @@ import 'package:chispa/ink/stroke.dart';
 import 'package:chispa/store/fs.dart';
 import 'package:chispa/store/note.dart';
 import 'package:chispa/store/vault.dart';
+import 'package:chispa/ui/home.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -222,7 +223,7 @@ void main() {
       await v.save(n);
       await v.fs.write('_bandeja/ab-img-1.jpg', 'de otra nota');
 
-      final moved = await v.moveNote(n, ideas);
+      final moved = await v.moveNote(n, ideas.dir);
       final img = enlace.substring(4, enlace.length - 1);
       expect(File('${root.path}/${ideas.dir}/$img').readAsBytesSync(), [
         1,
@@ -234,6 +235,48 @@ void main() {
       expect(File('${root.path}/_papelera/$img').existsSync(), isTrue);
     },
   );
+
+  test(
+    'subcarpetas: listar, crear notas dentro, mover, renombrar y papelera',
+    () async {
+      final root = await Directory.systemTemp.createTemp('chispa');
+      addTearDown(() => root.delete(recursive: true));
+      final v = Vault(IoFs(root.path));
+      final b = await v.createNotebook('Proyecto');
+      final sub = await v.createSubfolder(b, 'Diseño: v2');
+      expect(sub, '${b.dir}/Diseño- v2');
+      await v.fs.mkdir('${b.dir}/_privada');
+      expect(await v.subfolders(b), [sub]);
+      expect(() => v.createSubfolder(b, '_x'), throwsStateError);
+
+      final enSub = await v.createNote(b, base: 'a', dir: sub);
+      final raiz = await v.createNote(b, base: 'r');
+      expect((await v.notes(b)).map((n) => n.path).toSet(), {
+        enSub.path,
+        raiz.path,
+      });
+
+      final movida = await v.moveNote(raiz, sub);
+      expect(movida.path, '$sub/r.md');
+
+      final nuevo = await v.renameSubfolder(sub, 'Final');
+      expect((await v.notes(b)).map((n) => n.path).toSet(), {
+        '$nuevo/a.md',
+        '$nuevo/r.md',
+      });
+      await v.trashSubfolder(nuevo);
+      expect(await v.notes(b), isEmpty);
+      expect(File('${root.path}/_papelera/Final/a.md').existsSync(), isTrue);
+    },
+  );
+
+  test('fechaCorta: hoy, ayer, este año y otros', () {
+    final ahora = DateTime(2026, 12, 6, 20);
+    expect(fechaCorta(DateTime(2026, 12, 6, 9, 5), ahora), 'hoy 9:05');
+    expect(fechaCorta(DateTime(2026, 12, 5, 23), ahora), 'ayer');
+    expect(fechaCorta(DateTime(2026, 3, 1), ahora), '1 mar');
+    expect(fechaCorta(DateTime(2025, 12, 6), ahora), '6 dic 2025');
+  });
 
   test('mover nota: se lleva su audio y evita choques de nombre', () async {
     final root = await Directory.systemTemp.createTemp('chispa');
@@ -250,7 +293,7 @@ void main() {
     await v.fs.write('_bandeja/a.m4a', 'audio');
     await v.fs.write('Ideas/a.md', 'ya existe');
 
-    final m = await v.moveNote(n, ideas);
+    final m = await v.moveNote(n, ideas.dir);
     expect(m.path, 'Ideas/a-2.md');
     expect(m.meta['audio'], 'a-2.m4a');
     expect(await v.fs.read('Ideas/a-2.m4a'), 'audio');

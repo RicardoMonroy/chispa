@@ -69,18 +69,65 @@ class Vault {
     return Notebook(dir, name, color);
   }
 
+  /// Notas de la libreta y de sus subcarpetas (un nivel), de la más reciente a la más vieja.
   Future<List<Note>> notes(Notebook book) async {
-    await _inkConflicts(book.dir);
-    final texts = await fs.readTexts(book.dir, '.md');
     final notes = [
-      for (final e in texts.entries)
-        Note.parse(_posix.join(book.dir, e.key), e.value),
+      for (final dir in [book.dir, ...await subfolders(book)])
+        ...await _notesIn(dir),
     ];
     notes.sort(
       (a, b) => (b.editada ?? DateTime(0)).compareTo(a.editada ?? DateTime(0)),
     );
     return notes;
   }
+
+  Future<List<Note>> _notesIn(String dir) async {
+    await _inkConflicts(dir);
+    final texts = await fs.readTexts(dir, '.md');
+    return [
+      for (final e in texts.entries)
+        Note.parse(_posix.join(dir, e.key), e.value),
+    ];
+  }
+
+  /// Subcarpetas (subproyectos) de una libreta, un solo nivel. Las que empiezan con `_` o `.` no cuentan.
+  Future<List<String>> subfolders(Notebook book) async {
+    final dirs = [
+      for (final e in await fs.list(book.dir))
+        if (e.isDir && !e.name.startsWith('.') && !e.name.startsWith('_'))
+          _posix.join(book.dir, e.name),
+    ];
+    return dirs..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
+
+  /// Crea una subcarpeta con el nombre tal cual (sin caracteres prohibidos): se lee bien desde otras apps.
+  Future<String> createSubfolder(Notebook book, String name) async {
+    final n = _safeName(name);
+    final dir = _posix.join(book.dir, n);
+    if (n.isEmpty || n.startsWith('_') || n.startsWith('.')) {
+      throw StateError('Nombre no válido: "$name"');
+    }
+    if (await fs.exists(dir)) throw StateError('La subcarpeta "$n" ya existe');
+    await fs.mkdir(dir);
+    return dir;
+  }
+
+  /// Renombra una subcarpeta; devuelve la ruta nueva.
+  Future<String> renameSubfolder(String dir, String name) async {
+    final n = _safeName(name);
+    final to = _posix.join(_posix.dirname(dir), n);
+    if (to == dir) return dir;
+    if (n.isEmpty || n.startsWith('_') || n.startsWith('.')) {
+      throw StateError('Nombre no válido: "$name"');
+    }
+    if (await fs.exists(to)) throw StateError('La subcarpeta "$n" ya existe');
+    await fs.move(dir, to);
+    return to;
+  }
+
+  /// La subcarpeta y sus notas se van juntas a `_papelera/`.
+  Future<void> trashSubfolder(String dir) =>
+      _toTrash(_posix.dirname(dir), [_posix.basename(dir)]);
 
   /// Nombre base libre en `dir` con la fecha y hora actuales: `2026-12-06-1432`, `…-2`, …
   Future<String> freeStamp(String dir) async {
@@ -94,14 +141,17 @@ class Vault {
     return base;
   }
 
+  /// Nota nueva en la libreta, o en `dir` si es una de sus subcarpetas.
   Future<Note> createNote(
     Notebook book, {
     String tipo = 'texto',
     String? base,
+    String? dir,
     Map<String, String> meta = const {},
   }) async {
-    base ??= await freeStamp(book.dir);
-    final note = Note.create(_posix.join(book.dir, '$base.md'), tipo: tipo)
+    dir ??= book.dir;
+    base ??= await freeStamp(dir);
+    final note = Note.create(_posix.join(dir, '$base.md'), tipo: tipo)
       ..meta.addAll(meta);
     await fs.write(note.path, note.serialize());
     return note;
@@ -340,8 +390,9 @@ class Vault {
     await _toTrash('', [book.dir]);
   }
 
-  /// Mueve la nota y sus archivos (audio, trazos) a otra libreta. Si el nombre está ocupado, usa `-2`, `-3`…
-  Future<Note> moveNote(Note note, Notebook to) async {
+  /// Mueve la nota y sus archivos (audio, trazos, imágenes) a otra carpeta (libreta o subcarpeta).
+  /// Si el nombre está ocupado, usa `-2`, `-3`…
+  Future<Note> moveNote(Note note, String toDir) async {
     final dir = _posix.dirname(note.path);
     final base = _posix.basenameWithoutExtension(note.path);
     final original = conflictOf(note.path);
@@ -364,7 +415,7 @@ class Vault {
     for (var i = 2; ; i++) {
       var libre = true;
       for (final t in plan(nb).values) {
-        if (await fs.exists(_posix.join(to.dir, t))) libre = false;
+        if (await fs.exists(_posix.join(toDir, t))) libre = false;
       }
       if (libre) break;
       nb = '$base-$i';
@@ -372,11 +423,11 @@ class Vault {
     for (final e in plan(nb).entries) {
       final from = _posix.join(dir, e.key);
       if (await fs.exists(from)) {
-        await fs.move(from, _posix.join(to.dir, e.value));
+        await fs.move(from, _posix.join(toDir, e.value));
       }
     }
     final moved = Note(
-      path: _posix.join(to.dir, '$nb.md'),
+      path: _posix.join(toDir, '$nb.md'),
       meta: {...note.meta, if (audio != null) 'audio': plan(nb)[audio]!},
       body: note.body
           .replaceAll('$base.svg', '$nb.svg')
@@ -434,6 +485,7 @@ class Vault {
   }
 
   static bool _hidden(String name) => name.startsWith('.') || name == trash;
+
   static String _safeName(String s) =>
       s.trim().replaceAll(RegExp(r'[/\\:*?"<>|]'), '-');
   static String _pad(int n) => n.toString().padLeft(2, '0');

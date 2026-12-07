@@ -80,6 +80,12 @@ class Saf(private val ctx: Context, root: String) {
         val from = find(path.substringBeforeLast('/', ""))!!
         val dest = dir(to.substringBeforeLast('/', ""), true)
         val newName = to.substringAfterLast('/')
+        if (path.substringBeforeLast('/', "") == to.substringBeforeLast('/', "")) {
+            // Misma carpeta: es renombrar (sirve también para carpetas, que no se pueden copiar).
+            DocumentsContract.renameDocument(ctx.contentResolver, src.uri, newName)
+                ?: error("No se pudo renombrar $path")
+            return
+        }
         val moved = try {
             DocumentsContract.moveDocument(ctx.contentResolver, src.uri, from.uri, dest.uri)
         } catch (_: Exception) {

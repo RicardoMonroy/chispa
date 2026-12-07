@@ -150,9 +150,12 @@ Future<void> transcribir(Vault vault, Note note, String wavPath) => _encolar(
 Future<void> _encolar(
   Vault vault,
   Note note,
-  Future<String?> Function() fuente,
-) {
-  final turno = _cola.then((_) => _transcribir(vault, note, fuente));
+  Future<String?> Function() fuente, {
+  bool reemplazar = false,
+}) {
+  final turno = _cola.then(
+    (_) => _transcribir(vault, note, fuente, reemplazar: reemplazar),
+  );
   _cola = turno.catchError((_) {});
   return turno;
 }
@@ -160,13 +163,16 @@ Future<void> _encolar(
 Future<void> _transcribir(
   Vault vault,
   Note note,
-  Future<String?> Function() fuente,
-) async {
+  Future<String?> Function() fuente, {
+  bool reemplazar = false,
+}) async {
   try {
     final text = await fuente();
     final t = (text ?? '').trim();
     // El usuario pudo escribir mientras esperaba, o reintentar sobre una nota editada.
-    note.body = Note.mergeTranscript(note.body, t);
+    note.body = reemplazar && t.isNotEmpty
+        ? '$t\n'
+        : Note.mergeTranscript(note.body, t);
     note.meta['transcripcion'] = t.isEmpty ? 'vacia' : 'lista';
     note.meta.remove('error');
   } on PlatformException catch (e) {
@@ -184,7 +190,13 @@ Future<void> _transcribir(
 final transcritas = StreamController<Note>.broadcast();
 
 /// Vuelve a transcribir una nota desde el audio guardado en la carpeta.
-Future<void> reintentar(Vault vault, Note note) async {
+/// `reemplazar`: el texto nuevo sustituye al cuerpo (p. ej. Whisper sobre un dictado de Android);
+/// si no, se agrega al final sin borrar nada.
+Future<void> reintentar(
+  Vault vault,
+  Note note, {
+  bool reemplazar = false,
+}) async {
   final audio = note.meta['audio'];
   if (audio == null) return;
   final dir = note.path.contains('/')
@@ -199,7 +211,13 @@ Future<void> reintentar(Vault vault, Note note) async {
     }
     note.meta['transcripcion'] = 'pendiente';
     note.meta.remove('error');
-    return _encolar(vault, note, () => w.transcribir(local));
+    note.meta['motor'] = 'whisper';
+    return _encolar(
+      vault,
+      note,
+      () => w.transcribir(local),
+      reemplazar: reemplazar,
+    );
   }
   final cache = await _voz.invokeMethod<String>('cacheDir');
   final ext = audio.substring(audio.lastIndexOf('.'));

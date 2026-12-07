@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../store/note.dart';
 import '../store/vault.dart';
@@ -15,6 +16,7 @@ import '../ink/ink_editor.dart';
 import '../voz/audio_bar.dart';
 import '../voz/dictado.dart';
 import '../voz/whisper.dart';
+import 'ajustes.dart';
 import 'barra_md.dart';
 import 'buscar.dart';
 import 'cover.dart';
@@ -39,6 +41,12 @@ class _HomeState extends State<Home> {
   Map<String, File> _portadas = {};
   Notebook? _book;
   List<Note> _notes = [];
+
+  /// Subcarpetas (subproyectos) de la libreta abierta.
+  List<String> _subs = [];
+
+  /// Panel de libretas en pantalla ancha. Se recuerda entre sesiones.
+  _Panel _panel = _Panel.completo;
   Note? _note;
   String? _error;
 
@@ -60,6 +68,12 @@ class _HomeState extends State<Home> {
   void initState() {
     super.initState();
     _vida;
+    SharedPreferences.getInstance().then((p) {
+      final i = p.getInt('panel');
+      if (i != null && mounted) {
+        setState(() => _panel = _Panel.values[i.clamp(0, 2)]);
+      }
+    });
     if (!Platform.isAndroid) {
       _sondeo = Timer.periodic(const Duration(seconds: 30), (_) {
         if (WidgetsBinding.instance.lifecycleState ==
@@ -91,11 +105,19 @@ class _HomeState extends State<Home> {
   /// Notas transcribiéndose ahora: un segundo toque no lanza otra corrida.
   final _enCurso = <String>{};
 
-  Future<void> _retry(Note n) async {
+  /// Completo → solo portadas → oculto → completo.
+  void _cyclePanel() {
+    setState(() => _panel = _Panel.values[(_panel.index + 1) % 3]);
+    SharedPreferences.getInstance().then(
+      (p) => p.setInt('panel', _panel.index),
+    );
+  }
+
+  Future<void> _retry(Note n, {bool reemplazar = false}) async {
     if (!_enCurso.add(n.path)) return;
     setState(() => n.meta['transcripcion'] = 'pendiente');
     try {
-      await reintentar(vault, n);
+      await reintentar(vault, n, reemplazar: reemplazar);
     } catch (e) {
       n.meta['transcripcion'] = 'error';
       if (mounted) _snack('No se pudo reintentar: $e');
@@ -190,12 +212,14 @@ class _HomeState extends State<Home> {
         for (final n in await vault.notes(b))
           n.path == _note?.path ? _note! : n,
       ];
+      final subs = await vault.subfolders(b);
       if (!mounted) return;
       setState(() {
         _books = books;
         _portadas = portadas;
         _book = b;
         _notes = notes;
+        _subs = subs;
         if (_note != null && !notes.contains(_note)) {
           _note = notes.isEmpty ? null : notes.first;
         }
@@ -235,15 +259,21 @@ class _HomeState extends State<Home> {
 
   Future<void> _openBook(Notebook b) async {
     final notes = await vault.notes(b);
+    final subs = await vault.subfolders(b);
     setState(() {
       _book = b;
       _notes = notes;
+      _subs = subs;
       _note = notes.isEmpty ? null : notes.first;
     });
   }
 
-  Future<Note> _newNote(Notebook b, {bool mano = false}) async {
-    final n = await vault.createNote(b, tipo: mano ? 'mano' : 'texto');
+  Future<Note> _newNote(Notebook b, {bool mano = false, String? dir}) async {
+    final n = await vault.createNote(
+      b,
+      tipo: mano ? 'mano' : 'texto',
+      dir: dir,
+    );
     if (mano) {
       // El cuerpo enlaza la vista SVG: se ve en Obsidian, GitHub o cualquier visor de markdown.
       final svg = inkFiles(n).svg;
@@ -256,12 +286,17 @@ class _HomeState extends State<Home> {
     return n;
   }
 
-  Future<void> _newNotebook() async {
-    final ctrl = TextEditingController();
+  /// Pide un nombre en un diálogo. null si se canceló o quedó vacío.
+  Future<String?> _pedirNombre(
+    String titulo, {
+    String inicial = '',
+    String accion = 'Crear',
+  }) async {
+    final ctrl = TextEditingController(text: inicial);
     final name = await showDialog<String>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Nueva libreta'),
+        title: Text(titulo),
         content: TextField(
           controller: ctrl,
           autofocus: true,
@@ -275,20 +310,126 @@ class _HomeState extends State<Home> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, ctrl.text),
-            child: const Text('Crear'),
+            child: Text(accion),
           ),
         ],
       ),
     );
-    if (name == null || name.trim().isEmpty) return;
+    final t = name?.trim();
+    return t == null || t.isEmpty ? null : t;
+  }
+
+  Future<void> _newNotebook() async {
+    final name = await _pedirNombre('Nueva libreta');
+    if (name == null) return;
     try {
-      final b = await vault.createNotebook(name.trim());
+      final b = await vault.createNotebook(name);
       await _loadBooks();
       await _openBook(_books.firstWhere((x) => x.dir == b.dir));
     } catch (e) {
       _snack('$e');
     }
   }
+
+  Future<void> _newSubfolder() async {
+    final b = _book;
+    if (b == null) return;
+    final name = await _pedirNombre('Nueva subcarpeta en ${b.name}');
+    if (name == null) return;
+    try {
+      await vault.createSubfolder(b, name);
+      await _openBook(b);
+    } catch (e) {
+      _snack('$e');
+    }
+  }
+
+  Future<void> _renameSub(String dir) async {
+    final name = await _pedirNombre(
+      'Renombrar subcarpeta',
+      inicial: p.posix.basename(dir),
+      accion: 'Guardar',
+    );
+    if (name == null) return;
+    try {
+      await vault.renameSubfolder(dir, name);
+    } catch (e) {
+      _snack('No se pudo renombrar: $e');
+      return;
+    }
+    if (_note != null && _note!.path.startsWith('$dir/')) _note = null;
+    await _openBook(_book!);
+  }
+
+  Future<void> _trashSub(String dir) async {
+    final nombre = p.posix.basename(dir);
+    final n = _notes.where((x) => p.posix.dirname(x.path) == dir).length;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('¿Mandar "$nombre" a la papelera?'),
+        content: Text(
+          '${n == 1 ? 'Su nota se mueve' : 'Sus $n notas se mueven'} con ella a _papelera. No se borra nada.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Mandar a la papelera'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    try {
+      await vault.trashSubfolder(dir);
+    } catch (e) {
+      _snack('No se pudo mover a la papelera: $e');
+      return;
+    }
+    if (_note != null && _note!.path.startsWith('$dir/')) _note = null;
+    await _openBook(_book!);
+    _snack('Subcarpeta movida a _papelera');
+  }
+
+  /// Escritorio: Whisper sobre un audio ya transcrito (p. ej. por el teléfono), para mejor puntuación.
+  Future<void> _whisper(Note n) async {
+    final reemplazar = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Transcribir de nuevo con Whisper'),
+        content: const Text(
+          'Whisper vuelve a escuchar el audio, con mejor puntuación. ¿Qué hago con el texto actual?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Cancelar'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Agregar al final'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Reemplazarlo'),
+          ),
+        ],
+      ),
+    );
+    if (reemplazar != null) await _retry(n, reemplazar: reemplazar);
+  }
+
+  Future<void> _ajustes() => Navigator.push(
+    context,
+    MaterialPageRoute(
+      builder: (_) =>
+          AjustesPage(vault: vault, onChangeFolder: widget.onChangeFolder),
+    ),
+  );
 
   Future<void> _trash(Note n) async {
     try {
@@ -335,36 +476,55 @@ class _HomeState extends State<Home> {
   }
 
   Future<void> _move(Note n) async {
-    final destinos = _books.where((b) => b.dir != _book?.dir).toList();
+    final actual = p.posix.dirname(n.path);
+    // (carpeta, nombre, es subcarpeta)
+    final destinos = <(String, String, bool)>[
+      for (final b in _books) ...[
+        if (b.dir != actual) (b.dir, b.name, false),
+        for (final sub
+            in b.dir == _book?.dir ? _subs : await vault.subfolders(b))
+          if (sub != actual) (sub, p.posix.basename(sub), true),
+      ],
+    ];
+    if (!mounted) return;
     if (destinos.isEmpty) {
-      _snack('Crea otra libreta para mover la nota');
+      _snack('Crea otra libreta o subcarpeta para mover la nota');
       return;
     }
-    final to = await showDialog<Notebook>(
+    final to = await showDialog<(String, String, bool)>(
       context: context,
       builder: (c) => SimpleDialog(
         title: const Text('Mover a'),
         children: [
-          for (final b in destinos)
+          for (final d in destinos)
             SimpleDialogOption(
-              onPressed: () => Navigator.pop(c, b),
-              child: Text(b.name, style: anton(size: 18)),
+              onPressed: () => Navigator.pop(c, d),
+              child: d.$3
+                  ? Padding(
+                      padding: const EdgeInsets.only(left: 20),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.subdirectory_arrow_right, size: 18),
+                          const SizedBox(width: 8),
+                          Expanded(child: Text(d.$2)),
+                        ],
+                      ),
+                    )
+                  : Text(d.$2.toUpperCase(), style: anton(size: 18)),
             ),
         ],
       ),
     );
     if (to == null) return;
     try {
-      await vault.moveNote(n, to);
+      await vault.moveNote(n, to.$1);
     } catch (e) {
       _snack('No se pudo mover: $e');
       return;
     }
-    setState(() {
-      _notes.remove(n);
-      if (_note == n) _note = _notes.isEmpty ? null : _notes.first;
-    });
-    _snack('Movida a ${to.name}');
+    if (_note == n) _note = null;
+    await _openBook(_book!);
+    _snack('Movida a ${to.$2}');
   }
 
   /// Nombre y color, o a la papelera. La Bandeja no se edita.
@@ -429,7 +589,18 @@ class _HomeState extends State<Home> {
     );
   }
 
-  PreferredSizeWidget _appBar() => AppBar(
+  PreferredSizeWidget _appBar({bool panel = false}) => AppBar(
+    leading: panel
+        ? IconButton(
+            tooltip: switch (_panel) {
+              _Panel.completo => 'Achicar panel (Ctrl+\\)',
+              _Panel.compacto => 'Ocultar panel (Ctrl+\\)',
+              _Panel.oculto => 'Mostrar panel (Ctrl+\\)',
+            },
+            onPressed: _cyclePanel,
+            icon: Icon(_panel == _Panel.oculto ? Icons.menu : Icons.menu_open),
+          )
+        : null,
     title: const Text('CHISPA'),
     actions: [
       IconButton(
@@ -438,80 +609,69 @@ class _HomeState extends State<Home> {
         icon: const Icon(Icons.refresh),
       ),
       IconButton(
-        tooltip: 'Buscar',
+        tooltip: 'Buscar (Ctrl+F)',
         onPressed: _buscar,
         icon: const Icon(Icons.search),
       ),
       IconButton(
-        tooltip: 'Nueva libreta',
-        onPressed: _newNotebook,
-        icon: const Icon(Icons.create_new_folder_outlined),
-      ),
-      IconButton(
-        tooltip: 'Cambiar carpeta',
-        onPressed: widget.onChangeFolder,
-        icon: const Icon(Icons.folder_open),
+        tooltip: 'Ajustes',
+        onPressed: _ajustes,
+        icon: const Icon(Icons.settings_outlined),
       ),
     ],
   );
 
-  Widget _wide() {
-    return Scaffold(
-      appBar: _appBar(),
-      body: Row(
+  /// Nota nueva en la libreta abierta y se abre al lado.
+  Future<void> _nuevaAqui({bool mano = false, String? dir}) async {
+    if (_book == null) return;
+    final n = await _newNote(_book!, mano: mano, dir: dir);
+    if (!mounted) return;
+    if (dir != null) {
+      await _openBook(_book!);
+    }
+    setState(
+      () => _note = _notes.firstWhere((x) => x.path == n.path, orElse: () => n),
+    );
+  }
+
+  Widget _panelLibretas() {
+    final compacto = _panel == _Panel.compacto;
+    return SizedBox(
+      width: compacto ? 72 : 230,
+      child: Column(
         children: [
-          SizedBox(
-            width: 230,
+          Expanded(
             child: ListView(
-              padding: const EdgeInsets.all(12),
+              padding: EdgeInsets.all(compacto ? 8 : 12),
               children: [
                 for (final b in _books)
                   _BookTile(
                     book: b,
                     imagen: _portadas[b.dir],
                     selected: b.dir == _book?.dir,
+                    compacto: compacto,
                     onTap: () => _openBook(b),
                     onEdit: () => _editBook(b),
                   ),
               ],
             ),
           ),
-          const VerticalDivider(width: 1),
-          SizedBox(
-            width: 300,
-            child: Scaffold(
-              body: _NotesList(
-                notes: _notes,
-                selected: _note,
-                onOpen: (n) => setState(() => _note = n),
-                onTrash: _trash,
-                onMove: _move,
-                onKeep: _keep,
-                onRetry: _transcribe ? _retry : null,
-              ),
-              floatingActionButton: _book == null
-                  ? null
-                  : _NewButtons(
-                      onNew: (mano) async {
-                        final n = await _newNote(_book!, mano: mano);
-                        setState(() => _note = n);
-                      },
-                    ),
-            ),
-          ),
-          const VerticalDivider(width: 1),
-          Expanded(
-            child: _note == null
-                ? Center(
-                    child: Text(
-                      'Elige o crea una nota',
-                      style: elite(size: 16),
-                    ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: compacto
+                ? IconButton(
+                    tooltip: 'Nueva libreta',
+                    onPressed: _newNotebook,
+                    icon: const Icon(Icons.create_new_folder_outlined),
                   )
-                : _editor(
-                    _note!,
-                    key: ValueKey(_note!.path),
-                    onChanged: () => setState(() {}),
+                : SizedBox(
+                    width: double.infinity,
+                    child: TextButton.icon(
+                      onPressed: _newNotebook,
+                      icon: const Icon(Icons.create_new_folder_outlined),
+                      label: const Text('Nueva libreta'),
+                    ),
                   ),
           ),
         ],
@@ -519,11 +679,126 @@ class _HomeState extends State<Home> {
     );
   }
 
+  Widget _wide() {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): () =>
+            _nuevaAqui(),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): _buscar,
+        const SingleActivator(LogicalKeyboardKey.backslash, control: true):
+            _cyclePanel,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: _appBar(panel: true),
+          body: Row(
+            children: [
+              if (_panel != _Panel.oculto) ...[
+                _panelLibretas(),
+                const VerticalDivider(width: 1),
+              ],
+              SizedBox(
+                width: 320,
+                child: Scaffold(
+                  body: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (_book != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                          child: Text(
+                            _book!.name.toUpperCase(),
+                            style: anton(size: 18),
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      Expanded(child: _lista(selected: _note)),
+                    ],
+                  ),
+                  floatingActionButton: _book == null
+                      ? null
+                      : _NewButtons(
+                          onNew: (mano) => _nuevaAqui(mano: mano),
+                          onSub: _newSubfolder,
+                        ),
+                ),
+              ),
+              const VerticalDivider(width: 1),
+              Expanded(
+                child: _note == null
+                    ? Center(
+                        child: Text(
+                          _book == null
+                              ? 'Elige una libreta'
+                              : 'Elige una nota o crea una con + (Ctrl+N)',
+                          style: elite(size: 16),
+                        ),
+                      )
+                    : _editor(
+                        _note!,
+                        key: ValueKey(_note!.path),
+                        onChanged: () => setState(() {}),
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Lista de notas de la libreta abierta, con sus subcarpetas. `refrescar` repinta una página apilada.
+  Widget _lista({
+    Note? selected,
+    VoidCallback? refrescar,
+    bool empujar = false,
+  }) {
+    Future<void> luego(Future<void> f) async {
+      await f;
+      refrescar?.call();
+    }
+
+    return _NotesList(
+      bookDir: _book?.dir ?? '',
+      notes: _notes,
+      subs: _subs,
+      selected: selected,
+      onOpen: (n) async {
+        if (!empujar) return setState(() => _note = n);
+        await _push(n);
+        refrescar?.call();
+      },
+      onTrash: (n) => luego(_trash(n)),
+      onMove: (n) => luego(_move(n)),
+      onKeep: (n) => luego(_keep(n)),
+      onRetry: _transcribe
+          ? (n) {
+              final f = _retry(n);
+              refrescar?.call();
+              luego(f);
+            }
+          : null,
+      onWhisper: _transcribe && !dictadoDisponible
+          ? (n) => luego(_whisper(n))
+          : null,
+      onNewIn: (dir, mano) async {
+        if (!empujar) return _nuevaAqui(mano: mano, dir: dir);
+        final n = await _newNote(_book!, mano: mano, dir: dir);
+        await _openBook(_book!);
+        await _push(n);
+        refrescar?.call();
+      },
+      onRenameSub: (d) => luego(_renameSub(d)),
+      onTrashSub: (d) => luego(_trashSub(d)),
+    );
+  }
+
   Widget _narrow() {
     return Scaffold(
       appBar: _appBar(),
       body: GridView.builder(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 140),
         gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 160,
           childAspectRatio: 0.75,
@@ -547,19 +822,34 @@ class _HomeState extends State<Home> {
           },
         ),
       ),
-      floatingActionButton: FloatingActionButton.large(
-        tooltip: dictadoDisponible
-            ? 'Dictar una idea'
-            : 'Nota rápida en la Bandeja',
-        onPressed: dictadoDisponible
-            ? _dictar
-            : () async {
-                final inbox = _books.firstWhere((b) => b.isInbox);
-                await _openBook(inbox);
-                final n = await _newNote(inbox);
-                if (mounted) await _push(n);
-              },
-        child: Icon(dictadoDisponible ? Icons.mic : Icons.bolt, size: 40),
+      floatingActionButton: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          FloatingActionButton.small(
+            heroTag: null,
+            tooltip: 'Nueva libreta',
+            backgroundColor: Ruido.fotocopia,
+            foregroundColor: Ruido.negro,
+            onPressed: _newNotebook,
+            child: const Icon(Icons.create_new_folder_outlined),
+          ),
+          const SizedBox(height: 12),
+          FloatingActionButton.large(
+            heroTag: null,
+            tooltip: dictadoDisponible
+                ? 'Dictar una idea'
+                : 'Nota rápida en la Bandeja',
+            onPressed: dictadoDisponible
+                ? _dictar
+                : () async {
+                    final inbox = _books.firstWhere((b) => b.isInbox);
+                    await _openBook(inbox);
+                    final n = await _newNote(inbox);
+                    if (mounted) await _push(n);
+                  },
+            child: Icon(dictadoDisponible ? Icons.mic : Icons.bolt, size: 40),
+          ),
+        ],
       ),
     );
   }
@@ -591,39 +881,16 @@ class _HomeState extends State<Home> {
           await _refresh();
           setLocal(() {});
         },
-        child: _NotesList(
-          notes: _notes,
-          selected: null,
-          onOpen: (n) async {
-            await _push(n);
-            setLocal(() {});
-          },
-          onRetry: _transcribe
-              ? (n) async {
-                  final f = _retry(n);
-                  setLocal(() {});
-                  await f;
-                  setLocal(() {});
-                }
-              : null,
-          onTrash: (n) async {
-            await _trash(n);
-            setLocal(() {});
-          },
-          onMove: (n) async {
-            await _move(n);
-            setLocal(() {});
-          },
-          onKeep: (n) async {
-            await _keep(n);
-            setLocal(() {});
-          },
-        ),
+        child: _lista(refrescar: () => setLocal(() {}), empujar: true),
       ),
       floatingActionButton: _NewButtons(
         onNew: (mano) async {
           final n = await _newNote(_book!, mano: mano);
           await _push(n);
+          setLocal(() {});
+        },
+        onSub: () async {
+          await _newSubfolder();
           setLocal(() {});
         },
       ),
@@ -646,14 +913,53 @@ class _HomeState extends State<Home> {
       : NoteEditor(key: key, vault: vault, note: n, onChanged: onChanged);
 }
 
+enum _Panel { completo, compacto, oculto }
+
+/// "hoy 19:45", "ayer", "6 dic", "6 dic 2025".
+String fechaCorta(DateTime d, [DateTime? ahora]) {
+  final hoy = ahora ?? DateTime.now();
+  final dia = DateTime(d.year, d.month, d.day);
+  final diff = DateTime(hoy.year, hoy.month, hoy.day).difference(dia).inDays;
+  if (diff == 0) {
+    return 'hoy ${d.hour}:${d.minute.toString().padLeft(2, '0')}';
+  }
+  if (diff == 1) return 'ayer';
+  const meses = [
+    'ene',
+    'feb',
+    'mar',
+    'abr',
+    'may',
+    'jun',
+    'jul',
+    'ago',
+    'sep',
+    'oct',
+    'nov',
+    'dic',
+  ];
+  final m = '${d.day} ${meses[d.month - 1]}';
+  return d.year == hoy.year ? m : '$m ${d.year}';
+}
+
 class _NewButtons extends StatelessWidget {
-  const _NewButtons({required this.onNew});
+  const _NewButtons({required this.onNew, required this.onSub});
   final ValueChanged<bool> onNew;
+  final VoidCallback onSub;
 
   @override
   Widget build(BuildContext context) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
+      FloatingActionButton.small(
+        heroTag: null,
+        tooltip: 'Nueva subcarpeta',
+        backgroundColor: Ruido.superficie,
+        foregroundColor: Ruido.fotocopia,
+        onPressed: onSub,
+        child: const Icon(Icons.create_new_folder_outlined),
+      ),
+      const SizedBox(height: 12),
       FloatingActionButton.small(
         heroTag: null,
         tooltip: 'Nueva nota a mano',
@@ -679,11 +985,15 @@ class _BookTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.onEdit,
+    this.compacto = false,
     this.imagen,
   });
   final Notebook book;
   final File? imagen;
   final bool selected;
+
+  /// Solo la portada, con el nombre como sugerencia.
+  final bool compacto;
   final VoidCallback onTap;
 
   /// Mantener presionado o clic derecho.
@@ -696,7 +1006,17 @@ class _BookTile extends StatelessWidget {
       'negro' => Ruido.borde,
       _ => Ruido.fotocopia,
     };
-    return Material(
+    final portada = Container(
+      width: 28,
+      height: 36,
+      decoration: BoxDecoration(
+        color: swatch,
+        image: imagen == null
+            ? null
+            : DecorationImage(image: FileImage(imagen!), fit: BoxFit.cover),
+      ),
+    );
+    final tile = Material(
       color: selected ? Ruido.superficie : Colors.transparent,
       child: InkWell(
         onTap: onTap,
@@ -712,58 +1032,78 @@ class _BookTile extends StatelessWidget {
             ),
           ),
           padding: const EdgeInsets.all(8),
-          child: Row(
-            children: [
-              Container(
-                width: 28,
-                height: 36,
-                decoration: BoxDecoration(
-                  color: swatch,
-                  image: imagen == null
-                      ? null
-                      : DecorationImage(
-                          image: FileImage(imagen!),
-                          fit: BoxFit.cover,
-                        ),
+          child: compacto
+              ? Center(child: portada)
+              : Row(
+                  children: [
+                    portada,
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        book.name.toUpperCase(),
+                        style: anton(size: 16),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  book.name.toUpperCase(),
-                  style: anton(size: 16),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-            ],
-          ),
         ),
       ),
     );
+    return compacto ? Tooltip(message: book.name, child: tile) : tile;
   }
 }
 
-class _NotesList extends StatelessWidget {
+class _NotesList extends StatefulWidget {
   const _NotesList({
+    required this.bookDir,
     required this.notes,
+    required this.subs,
     required this.selected,
     required this.onOpen,
     required this.onTrash,
     required this.onKeep,
     required this.onMove,
+    required this.onNewIn,
+    required this.onRenameSub,
+    required this.onTrashSub,
     this.onRetry,
+    this.onWhisper,
   });
+  final String bookDir;
   final List<Note> notes;
+  final List<String> subs;
   final Note? selected;
   final ValueChanged<Note> onOpen;
   final ValueChanged<Note> onTrash;
   final ValueChanged<Note> onKeep;
   final ValueChanged<Note> onMove;
   final ValueChanged<Note>? onRetry;
+  final ValueChanged<Note>? onWhisper;
+
+  /// Nota nueva (a mano si `true`) dentro de una subcarpeta.
+  final void Function(String dir, bool mano) onNewIn;
+  final ValueChanged<String> onRenameSub;
+  final ValueChanged<String> onTrashSub;
+
+  @override
+  State<_NotesList> createState() => _NotesListState();
+}
+
+class _NotesListState extends State<_NotesList> {
+  /// Subcarpetas plegadas (por ruta). Abiertas por omisión.
+  final _plegadas = <String>{};
+
+  static IconData _icono(Note n) => switch (n.tipo) {
+    'dictado' => Icons.mic_none,
+    'mano' => Icons.draw_outlined,
+    _ => Icons.notes,
+  };
 
   @override
   Widget build(BuildContext context) {
-    if (notes.isEmpty) {
+    final w = widget;
+    if (w.notes.isEmpty && w.subs.isEmpty) {
       // Desplazable para que "deslizar para actualizar" funcione aunque esté vacía.
       return ListView(
         children: [
@@ -772,19 +1112,102 @@ class _NotesList extends StatelessWidget {
         ],
       );
     }
-    final paths = {for (final n in notes) n.path};
-    return ListView.separated(
-      itemCount: notes.length,
-      separatorBuilder: (_, _) => const Divider(height: 1),
-      itemBuilder: (_, i) {
-        final n = notes[i];
-        final d = n.editada;
-        final original = Vault.conflictOf(n.path);
-        final conflict = original != null && paths.contains(original);
-        return ListTile(
-          selected: n == selected,
+    final paths = {for (final n in w.notes) n.path};
+    List<Note> en(String dir) => [
+      for (final n in w.notes)
+        if (p.posix.dirname(n.path) == dir) n,
+    ];
+    return ListView(
+      padding: const EdgeInsets.only(
+        bottom: 200,
+      ), // los botones flotantes no tapan la última nota
+      children: [
+        for (final n in en(w.bookDir)) _tile(n, paths, 0),
+        for (final d in w.subs) ...[
+          _carpeta(d, en(d).length),
+          if (!_plegadas.contains(d))
+            for (final n in en(d)) _tile(n, paths, 1),
+        ],
+      ],
+    );
+  }
+
+  Widget _carpeta(String dir, int cuantas) {
+    final plegada = _plegadas.contains(dir);
+    return Material(
+      color: Ruido.superficie,
+      child: InkWell(
+        onTap: () => setState(
+          () => plegada ? _plegadas.remove(dir) : _plegadas.add(dir),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 4, 4, 4),
+          child: Row(
+            children: [
+              Icon(
+                plegada ? Icons.chevron_right : Icons.expand_more,
+                size: 20,
+                color: Ruido.toner,
+              ),
+              const SizedBox(width: 4),
+              const Icon(Icons.folder_outlined, size: 18, color: Ruido.sangre),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  p.posix.basename(dir),
+                  style: anton(size: 15),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text('$cuantas', style: elite()),
+              PopupMenuButton<String>(
+                tooltip: 'Acciones de la subcarpeta',
+                icon: const Icon(Icons.more_vert, size: 20),
+                onSelected: (v) => switch (v) {
+                  'nota' => widget.onNewIn(dir, false),
+                  'mano' => widget.onNewIn(dir, true),
+                  'renombrar' => widget.onRenameSub(dir),
+                  _ => widget.onTrashSub(dir),
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'nota', child: Text('Nueva nota aquí')),
+                  PopupMenuItem(
+                    value: 'mano',
+                    child: Text('Nueva nota a mano aquí'),
+                  ),
+                  PopupMenuItem(value: 'renombrar', child: Text('Renombrar…')),
+                  PopupMenuItem(
+                    value: 'papelera',
+                    child: Text('Mandar a la papelera'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tile(Note n, Set<String> paths, int nivel) {
+    final w = widget;
+    final d = n.editada;
+    final original = Vault.conflictOf(n.path);
+    final conflict = original != null && paths.contains(original);
+    final whisper =
+        w.onWhisper != null &&
+        n.meta['audio'] != null &&
+        n.meta['transcripcion'] != 'pendiente';
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ListTile(
+          contentPadding: EdgeInsets.only(left: 16.0 + 20 * nivel, right: 4),
+          selected: n == w.selected,
           selectedTileColor: Ruido.superficie,
           selectedColor: Ruido.fotocopia,
+          leading: Icon(_icono(n), size: 20),
+          minLeadingWidth: 20,
           title: Text(
             n.title.isEmpty ? 'Sin título' : n.title,
             maxLines: 1,
@@ -796,7 +1219,7 @@ class _NotesList extends StatelessWidget {
                   style: elite(color: Ruido.sangre),
                 )
               : Text(
-                  '${d == null ? '' : '${d.day}/${d.month}/${d.year} · '}${n.tipo}'
+                  '${d == null ? '' : fechaCorta(d)}'
                   '${switch (n.meta['transcripcion']) {
                     'pendiente' => ' · transcribiendo…',
                     'error' => ' · sin transcripción',
@@ -805,11 +1228,11 @@ class _NotesList extends StatelessWidget {
                   }}',
                   style: elite(),
                 ),
-          onTap: () => onOpen(n),
+          onTap: () => w.onOpen(n),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (onRetry != null &&
+              if (w.onRetry != null &&
                   (const ['error', 'vacia'].contains(n.meta['transcripcion']) ||
                       // En escritorio, "pendiente" es un audio que nadie transcribió (p. ej. llegó por sincronización).
                       (!dictadoDisponible &&
@@ -819,23 +1242,32 @@ class _NotesList extends StatelessWidget {
                       ? 'Transcribir'
                       : 'Reintentar transcripción',
                   icon: const Icon(Icons.refresh, size: 20),
-                  onPressed: () => onRetry!(n),
+                  onPressed: () => w.onRetry!(n),
                 ),
               if (conflict)
                 IconButton(
                   tooltip: 'Quedarme con esta versión',
                   icon: const Icon(Icons.check, size: 20),
-                  onPressed: () => onKeep(n),
+                  onPressed: () => w.onKeep(n),
                 ),
               PopupMenuButton<String>(
                 tooltip: 'Más acciones',
                 icon: const Icon(Icons.more_vert, size: 20),
-                onSelected: (v) => v == 'mover' ? onMove(n) : onTrash(n),
+                onSelected: (v) => switch (v) {
+                  'mover' => w.onMove(n),
+                  'whisper' => w.onWhisper!(n),
+                  _ => w.onTrash(n),
+                },
                 itemBuilder: (_) => [
                   if (!conflict)
                     const PopupMenuItem(
                       value: 'mover',
-                      child: Text('Mover a libreta…'),
+                      child: Text('Mover a…'),
+                    ),
+                  if (whisper)
+                    const PopupMenuItem(
+                      value: 'whisper',
+                      child: Text('Transcribir de nuevo con Whisper…'),
                     ),
                   PopupMenuItem(
                     value: 'papelera',
@@ -849,8 +1281,9 @@ class _NotesList extends StatelessWidget {
               ),
             ],
           ),
-        );
-      },
+        ),
+        const Divider(height: 1),
+      ],
     );
   }
 }
