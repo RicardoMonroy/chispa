@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/marca/logo.svg" alt="" width="360"></p>
+
 # Chispa
 
 Notas para capturar ideas al vuelo, sobre todo por voz desde Android, y tenerlas en todos tus dispositivos.
@@ -76,6 +78,8 @@ flutter run                 # escritorio o dispositivo conectado
 flutter build apk --release # Android
 flutter build linux --release
 ```
+
+Los íconos y logotipos salen de `assets/marca/` y se regeneran con `python3 tool/marca.py [Anton-Regular.ttf]` (requiere `rsvg-convert` y ImageMagick; la fuente [Anton](https://fonts.google.com/specimen/Anton) solo hace falta para los logotipos).
 
 ## Estado
 

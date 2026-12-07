@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generado por tool/marca.py -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="28.34" android:translateY="45.21" android:scaleX="0.3552" android:scaleY="0.3552">
+        <path android:pathData="M14 46 C 26 16, 46 14, 62 34 S 96 52, 108 24" android:strokeColor="#FF4A3D" android:strokeWidth="13" android:strokeLineCap="round"/>
+        <path android:pathData="M116 16 L 126 6 M 120 28 L 134 26 M 104 10 L 106 0" android:strokeColor="#FF4A3D" android:strokeWidth="6" android:strokeLineCap="round"/>
+    </group>
+</vector>
