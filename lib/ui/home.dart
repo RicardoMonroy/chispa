@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
@@ -29,6 +30,9 @@ class Home extends StatefulWidget {
 
 class _HomeState extends State<Home> {
   List<Notebook> _books = [];
+
+  /// Imagen de portada por carpeta de libreta (archivo local listo para mostrar).
+  Map<String, File> _portadas = {};
   Notebook? _book;
   List<Note> _notes = [];
   Note? _note;
@@ -44,10 +48,22 @@ class _HomeState extends State<Home> {
   /// Al volver a la app (o al enfocar la ventana) se relee la carpeta: el sincronizador pudo cambiarla.
   late final _vida = AppLifecycleListener(onResume: _refresh);
 
+  /// Escritorio: el foco de la ventana no siempre avisa y montajes como rclone no notifican cambios
+  /// remotos, así que mientras la app está activa se relee cada 30 s.
+  Timer? _sondeo;
+
   @override
   void initState() {
     super.initState();
     _vida;
+    if (!Platform.isAndroid) {
+      _sondeo = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (WidgetsBinding.instance.lifecycleState ==
+            AppLifecycleState.resumed) {
+          _refresh(silencioso: true);
+        }
+      });
+    }
     _loadBooks().then((_) async {
       if (await takeDictarLaunch()) _dictar();
       await _compartido();
@@ -152,14 +168,16 @@ class _HomeState extends State<Home> {
   @override
   void dispose() {
     _vida.dispose();
+    _sondeo?.cancel();
     super.dispose();
   }
 
   /// Relee libretas y notas. La nota abierta conserva su objeto: el editor puede tener texto sin guardar.
-  Future<void> _refresh() async {
+  Future<void> _refresh({bool silencioso = false}) async {
     if (_book == null) return _loadBooks();
     try {
       final books = await vault.notebooks();
+      final portadas = await _cargarPortadas(books);
       final b = books.firstWhere(
         (x) => x.dir == _book!.dir,
         orElse: () => books.first,
@@ -171,6 +189,7 @@ class _HomeState extends State<Home> {
       if (!mounted) return;
       setState(() {
         _books = books;
+        _portadas = portadas;
         _book = b;
         _notes = notes;
         if (_note != null && !notes.contains(_note)) {
@@ -178,15 +197,30 @@ class _HomeState extends State<Home> {
         }
       });
     } catch (e) {
-      if (mounted) _snack('No se pudo releer la carpeta: $e');
+      if (mounted && !silencioso) _snack('No se pudo releer la carpeta: $e');
     }
+  }
+
+  /// Una portada que no se puede leer (p. ej. a medio sincronizar) se omite: queda el color.
+  Future<Map<String, File>> _cargarPortadas(List<Notebook> books) async {
+    final out = <String, File>{};
+    for (final b in books) {
+      try {
+        final f = await vault.coverFile(b);
+        if (f != null) out[b.dir] = f;
+      } catch (_) {}
+    }
+    return out;
   }
 
   Future<void> _loadBooks() async {
     try {
       final books = await vault.notebooks();
+      final portadas = await _cargarPortadas(books);
+      if (!mounted) return;
       setState(() {
         _books = books;
+        _portadas = portadas;
         _error = null;
       });
       if (_book == null && books.isNotEmpty) await _openBook(books.first);
@@ -338,7 +372,14 @@ class _HomeState extends State<Home> {
       if (r.papelera) {
         await vault.trashNotebook(b);
       } else {
-        await vault.updateNotebook(b, name: r.nombre, color: r.color);
+        final b2 = await vault.updateNotebook(
+          b,
+          name: r.nombre,
+          color: r.color,
+        );
+        if (r.imagen != null || r.quitarImagen) {
+          await vault.setCover(b2, r.imagen);
+        }
       }
     } catch (e) {
       _snack('No se pudo cambiar la libreta: $e');
@@ -423,6 +464,7 @@ class _HomeState extends State<Home> {
                 for (final b in _books)
                   _BookTile(
                     book: b,
+                    imagen: _portadas[b.dir],
                     selected: b.dir == _book?.dir,
                     onTap: () => _openBook(b),
                     onEdit: () => _editBook(b),
@@ -487,6 +529,7 @@ class _HomeState extends State<Home> {
         itemCount: _books.length,
         itemBuilder: (_, i) => NotebookCover(
           book: _books[i],
+          imagen: _portadas[_books[i].dir],
           onLongPress: () => _editBook(_books[i]),
           onTap: () async {
             await _openBook(_books[i]);
@@ -632,8 +675,10 @@ class _BookTile extends StatelessWidget {
     required this.selected,
     required this.onTap,
     required this.onEdit,
+    this.imagen,
   });
   final Notebook book;
+  final File? imagen;
   final bool selected;
   final VoidCallback onTap;
 
@@ -665,7 +710,19 @@ class _BookTile extends StatelessWidget {
           padding: const EdgeInsets.all(8),
           child: Row(
             children: [
-              Container(width: 28, height: 36, color: swatch),
+              Container(
+                width: 28,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: swatch,
+                  image: imagen == null
+                      ? null
+                      : DecorationImage(
+                          image: FileImage(imagen!),
+                          fit: BoxFit.cover,
+                        ),
+                ),
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(

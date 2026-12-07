@@ -1,14 +1,48 @@
+import 'dart:math';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:file_picker/file_picker.dart';
+import 'package:image/image.dart' as img;
 import 'package:material_ui/material_ui.dart';
 
 import '../store/vault.dart';
 import '../theme.dart';
 
-typedef CambioLibreta = ({String nombre, String color, bool papelera});
+typedef CambioLibreta = ({
+  String nombre,
+  String color,
+  bool papelera,
+
+  /// JPEG nuevo de portada, o null si no se eligió imagen.
+  Uint8List? imagen,
+  bool quitarImagen,
+});
+
+/// Foto → JPEG de 600 px de ancho como máximo: la portada mide ~160 px y la carpeta se sincroniza.
+Future<Uint8List> portadaJpg(Uint8List bytes) async {
+  final desc = await ui.ImageDescriptor.encoded(
+    await ui.ImmutableBuffer.fromUint8List(bytes),
+  );
+  final codec = await desc.instantiateCodec(targetWidth: min(desc.width, 600));
+  final frame = (await codec.getNextFrame()).image;
+  final rgba = await frame.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final im = img.Image.fromBytes(
+    width: frame.width,
+    height: frame.height,
+    bytes: rgba!.buffer,
+    numChannels: 4,
+  );
+  return img.encodeJpg(im, quality: 82);
+}
 
 /// Editar nombre y color de una libreta, o mandarla a la papelera (con confirmación). null si se canceló.
 Future<CambioLibreta?> editarLibreta(BuildContext context, Notebook b) {
   final ctrl = TextEditingController(text: b.name);
   var color = b.color;
+  Uint8List? nueva;
+  var quitar = false;
+  var procesando = false;
   return showDialog<CambioLibreta>(
     context: context,
     builder: (c) => StatefulBuilder(
@@ -37,6 +71,59 @@ Future<CambioLibreta?> editarLibreta(BuildContext context, Notebook b) {
                     label: Text(nombre),
                     selected: color == valor,
                     onSelected: (_) => set(() => color = valor),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                TextButton.icon(
+                  onPressed: procesando
+                      ? null
+                      : () async {
+                          final f = await FilePicker.pickFiles(
+                            type: FileType.image,
+                          );
+                          if (f.isEmpty) return;
+                          set(() => procesando = true);
+                          try {
+                            final jpg = await portadaJpg(
+                              await f.first.readAsBytes(),
+                            );
+                            set(() => nueva = jpg);
+                          } catch (e) {
+                            if (c.mounted) {
+                              ScaffoldMessenger.of(c).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'No se pudo abrir la imagen: $e',
+                                  ),
+                                ),
+                              );
+                            }
+                          } finally {
+                            set(() => procesando = false);
+                          }
+                        },
+                  icon: procesando
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.image_outlined),
+                  label: Text(
+                    nueva != null ? 'Imagen elegida' : 'Elegir imagen…',
+                  ),
+                ),
+                if (nueva != null || (b.cover != null && !quitar))
+                  TextButton(
+                    onPressed: () => set(() {
+                      nueva = null;
+                      quitar = true;
+                    }),
+                    child: const Text('Quitar imagen'),
                   ),
               ],
             ),
@@ -69,6 +156,8 @@ Future<CambioLibreta?> editarLibreta(BuildContext context, Notebook b) {
                   nombre: b.name,
                   color: b.color,
                   papelera: true,
+                  imagen: null,
+                  quitarImagen: false,
                 ));
               }
             },
@@ -84,6 +173,8 @@ Future<CambioLibreta?> editarLibreta(BuildContext context, Notebook b) {
               nombre: ctrl.text.trim().isEmpty ? b.name : ctrl.text.trim(),
               color: color,
               papelera: false,
+              imagen: nueva,
+              quitarImagen: quitar && nueva == null,
             )),
             child: const Text('Guardar'),
           ),

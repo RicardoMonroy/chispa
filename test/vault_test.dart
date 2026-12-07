@@ -213,4 +213,24 @@ void main() {
     expect(back.autoTitle, 'a');
     expect(Vault.plain(back.searchText), contains('mapa'));
   });
+
+  test(
+    'portada: se guarda en la libreta, se cambia y la vieja va a la papelera',
+    () async {
+      final root = await Directory.systemTemp.createTemp('chispa');
+      addTearDown(() => root.delete(recursive: true));
+      final v = Vault(IoFs(root.path));
+      var b = await v.createNotebook('Ideas', color: 'sangre');
+      b = await v.setCover(b, [1, 2, 3]);
+      final primera = b.cover!;
+      expect(await (await v.coverFile(b))!.readAsBytes(), [1, 2, 3]);
+      await Future<void>.delayed(const Duration(milliseconds: 2));
+      b = await v.setCover(b, [4, 5]);
+      expect(b.cover, isNot(primera));
+      expect(File('${root.path}/_papelera/$primera').existsSync(), isTrue);
+      b = await v.setCover(b, null);
+      final again = (await v.notebooks()).firstWhere((x) => x.dir == 'Ideas');
+      expect((again.cover, again.color, again.name), (null, 'sangre', 'Ideas'));
+    },
+  );
 }

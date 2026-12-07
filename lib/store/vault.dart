@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
@@ -9,7 +10,7 @@ final _posix = p.posix;
 
 /// Una libreta: una carpeta dentro de la bóveda, con `_libreta.json` opcional.
 class Notebook {
-  Notebook(this.dir, this.name, this.color);
+  Notebook(this.dir, this.name, this.color, [this.cover]);
 
   /// Ruta relativa a la raíz.
   final String dir;
@@ -17,6 +18,9 @@ class Notebook {
 
   /// Color de portada: 'fotocopia' | 'sangre' | 'negro'.
   final String color;
+
+  /// Imagen de portada dentro de la carpeta (`portada-….jpg`), o null.
+  final String? cover;
 
   bool get isInbox => dir == Vault.inbox;
 }
@@ -165,6 +169,53 @@ class Vault {
     required String name,
     required String color,
   }) async {
+    await _writeMeta(book, {'nombre': name, 'color': color});
+    return Notebook(book.dir, name, color, book.cover);
+  }
+
+  /// Pone (jpg) o quita (null) la imagen de portada. La anterior va a la papelera.
+  /// Nombre nuevo en cada cambio: así ningún visor ni caché muestra la vieja.
+  Future<Notebook> setCover(Notebook book, List<int>? jpg) async {
+    if (book.cover != null) await _toTrash(book.dir, [book.cover!]);
+    String? name;
+    if (jpg != null) {
+      name = 'portada-${DateTime.now().millisecondsSinceEpoch}.jpg';
+      final tmp = File(_posix.join(Directory.systemTemp.path, name));
+      await tmp.writeAsBytes(jpg);
+      try {
+        await fs.importFile(tmp.path, _posix.join(book.dir, name));
+      } finally {
+        tmp.delete().ignore();
+      }
+    }
+    await _writeMeta(book, {'portada': name});
+    return Notebook(book.dir, book.name, book.color, name);
+  }
+
+  /// Archivo local de la portada para mostrarla: directo en escritorio; en Android, copia en caché.
+  Future<File?> coverFile(Notebook book) async {
+    if (book.cover == null) return null;
+    final path = _posix.join(book.dir, book.cover!);
+    final local = fs.localPath(path);
+    if (local != null) return File(local).existsSync() ? File(local) : null;
+    final f = File(
+      _posix.join(
+        Directory.systemTemp.path,
+        'chispa-portadas',
+        '${book.dir}-${book.cover}',
+      ),
+    );
+    if (!f.existsSync()) {
+      // Aún no llega por sincronización.
+      if (!await fs.exists(path)) return null;
+      await f.parent.create(recursive: true);
+      await fs.exportFile(path, f.path);
+    }
+    return f;
+  }
+
+  /// Mezcla claves en `_libreta.json` (null quita la clave) sin perder las demás.
+  Future<void> _writeMeta(Notebook book, Map<String, String?> changes) async {
     final path = _posix.join(book.dir, '_libreta.json');
     var j = <String, dynamic>{};
     if (await fs.exists(path)) {
@@ -174,10 +225,8 @@ class Vault {
         // Dañado: se reescribe.
       }
     }
-    j['nombre'] = name;
-    j['color'] = color;
+    changes.forEach((k, v) => v == null ? j.remove(k) : j[k] = v);
     await fs.write(path, jsonEncode(j));
-    return Notebook(book.dir, name, color);
   }
 
   /// Manda la libreta completa a `_papelera/`. La Bandeja no se puede.
@@ -263,17 +312,19 @@ class Vault {
   Future<Notebook> _readNotebook(String dir) async {
     var name = dir == inbox ? 'Bandeja' : dir;
     var color = dir == inbox ? 'sangre' : 'fotocopia';
+    String? cover;
     final meta = _posix.join(dir, '_libreta.json');
     if (await fs.exists(meta)) {
       try {
         final j = jsonDecode(await fs.read(meta)) as Map<String, dynamic>;
         name = (j['nombre'] as String?) ?? name;
         color = (j['color'] as String?) ?? color;
+        cover = j['portada'] as String?;
       } on FormatException {
         // JSON dañado (p. ej. a medio sincronizar): se usan los valores por defecto.
       }
     }
-    return Notebook(dir, name, color);
+    return Notebook(dir, name, color, cover);
   }
 
   static bool _hidden(String name) => name.startsWith('.') || name == trash;

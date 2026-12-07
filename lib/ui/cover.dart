@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math';
 
 import 'package:material_ui/material_ui.dart';
@@ -13,8 +14,12 @@ class NotebookCover extends StatelessWidget {
     this.count,
     this.onTap,
     this.onLongPress,
+    this.imagen,
   });
   final Notebook book;
+
+  /// Foto de portada; sin ella, la hoja del color de la libreta.
+  final File? imagen;
   final int? count;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -35,40 +40,51 @@ class NotebookCover extends StatelessWidget {
         angle: angle,
         child: Material(
           color: bg,
-          child: InkWell(
-            onTap: onTap,
-            onLongPress: onLongPress,
-            splashFactory: reduceMotion ? NoSplash.splashFactory : null,
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    color: tapeBg,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 8,
-                      vertical: 2,
+          clipBehavior: Clip.antiAlias,
+          child: Ink(
+            decoration: BoxDecoration(
+              image: imagen == null
+                  ? null
+                  : DecorationImage(
+                      image: FileImage(imagen!),
+                      fit: BoxFit.cover,
                     ),
-                    child: Text(
-                      book.name.toUpperCase(),
-                      style: anton(size: 18, color: tapeFg),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  if (count != null)
-                    Text(
-                      '$count',
-                      style: elite(
-                        size: 13,
-                        color: bg == Ruido.superficie
-                            ? Ruido.toner
-                            : Ruido.negro,
+            ),
+            child: InkWell(
+              onTap: onTap,
+              onLongPress: onLongPress,
+              splashFactory: reduceMotion ? NoSplash.splashFactory : null,
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Container(
+                      color: tapeBg,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        book.name.toUpperCase(),
+                        style: anton(size: 18, color: tapeFg),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ),
-                ],
+                    if (count != null)
+                      Text(
+                        '$count',
+                        style: elite(
+                          size: 13,
+                          color: bg == Ruido.superficie
+                              ? Ruido.toner
+                              : Ruido.negro,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
