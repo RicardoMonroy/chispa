@@ -270,6 +270,35 @@ void main() {
     },
   );
 
+  test(
+    'orden: Bandeja primero y notas de la más nueva a la más vieja',
+    () async {
+      final root = await Directory.systemTemp.createTemp('chispa');
+      addTearDown(() => root.delete(recursive: true));
+      final v = Vault(IoFs(root.path));
+      await v.createNotebook('Alfa');
+      final inbox = await v.inboxBook();
+      expect((await v.notebooks()).first.isInbox, isTrue);
+      await v.fs.write(
+        '_bandeja/vieja.md',
+        '---\ncreada: 2026-01-01T10:00:00-06:00\n---\nx',
+      );
+      await v.fs.write(
+        '_bandeja/nueva.md',
+        '---\neditada: 2026-12-01T10:00:00-06:00\n---\ny',
+      );
+      await v.fs.write(
+        '_bandeja/media.md',
+        '---\neditada: 2026-06-01T10:00:00-06:00\n---\nz',
+      );
+      expect((await v.notes(inbox)).map((n) => n.path), [
+        '_bandeja/nueva.md',
+        '_bandeja/media.md',
+        '_bandeja/vieja.md',
+      ]);
+    },
+  );
+
   test('fechaCorta: hoy, ayer, este año y otros', () {
     final ahora = DateTime(2026, 12, 6, 20);
     expect(fechaCorta(DateTime(2026, 12, 6, 9, 5), ahora), 'hoy 9:05');

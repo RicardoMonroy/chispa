@@ -1122,12 +1122,13 @@ class _NotesListState extends State<_NotesList> {
         bottom: 200,
       ), // los botones flotantes no tapan la última nota
       children: [
-        for (final n in en(w.bookDir)) _tile(n, paths, 0),
+        // Subcarpetas primero; las notas ya vienen de la más nueva a la más vieja.
         for (final d in w.subs) ...[
           _carpeta(d, en(d).length),
           if (!_plegadas.contains(d))
             for (final n in en(d)) _tile(n, paths, 1),
         ],
+        for (final n in en(w.bookDir)) _tile(n, paths, 0),
       ],
     );
   }

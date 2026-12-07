@@ -18,7 +18,9 @@ class Note {
   String get searchText => '${meta['titulo'] ?? ''}\n$body';
 
   /// En hora local: el texto trae zona (-06:00) y tryParse lo convertiría a UTC (después de las 18:00 sería mañana).
-  DateTime? get editada => DateTime.tryParse(meta['editada'] ?? '')?.toLocal();
+  /// Última edición; si falta (nota escrita con otra app), la de creación.
+  DateTime? get editada =>
+      DateTime.tryParse(meta['editada'] ?? meta['creada'] ?? '')?.toLocal();
 
   /// Título: `titulo:` del frontmatter si el usuario lo escribió; si no, el primer `# encabezado`,
   /// la primera línea o el nombre del archivo.
