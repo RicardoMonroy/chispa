@@ -80,16 +80,22 @@ flutter build apk --release # Android
 flutter build linux --release
 ```
 
+Para instalarla en Linux como cualquier otra aplicación (lanzador, ícono y comando `chispa`, sin sudo):
+
+```bash
+tool/instalar-linux.sh          # compila e instala en ~/.local
+tool/instalar-linux.sh --quitar # desinstala; las notas no se tocan
+```
+
 Los íconos y logotipos salen de `assets/marca/` y se regeneran con `python3 tool/marca.py [Anton-Regular.ttf]` (requiere `rsvg-convert` y ImageMagick; la fuente [Anton](https://fonts.google.com/specimen/Anton) solo hace falta para los logotipos).
 
 ## Estado
 
 Versión 0.1, en pruebas. Límites conocidos:
 
-- El lienzo a mano no tiene zoom ni desplazamiento.
-- El borrador quita trazos completos.
-- La transcripción sin conexión en Android casi no pone puntuación.
-- Aún no muestra copias en conflicto del sincronizador.
+- La transcripción sin conexión en Android casi no pone puntuación; desde el escritorio se puede transcribir de nuevo con Whisper.
+- Las subcarpetas de una libreta son de un solo nivel.
+- Las imágenes que se quitan del texto de una nota se quedan en la carpeta.
 
 El diseño completo y las decisiones están en [docs/concepto.md](docs/concepto.md).
 
