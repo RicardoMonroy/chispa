@@ -7,10 +7,17 @@ import '../theme.dart';
 
 /// Portada de libreta: hoja fotocopiada con cinta, rotación leve (≤2°) estable por nombre.
 class NotebookCover extends StatelessWidget {
-  const NotebookCover({super.key, required this.book, this.count, this.onTap});
+  const NotebookCover({
+    super.key,
+    required this.book,
+    this.count,
+    this.onTap,
+    this.onLongPress,
+  });
   final Notebook book;
   final int? count;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
 
   @override
   Widget build(BuildContext context) {
@@ -30,6 +37,7 @@ class NotebookCover extends StatelessWidget {
           color: bg,
           child: InkWell(
             onTap: onTap,
+            onLongPress: onLongPress,
             splashFactory: reduceMotion ? NoSplash.splashFactory : null,
             child: Padding(
               padding: const EdgeInsets.all(12),

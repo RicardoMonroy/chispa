@@ -85,8 +85,10 @@ class IoFs implements Fs {
           .then((t) => t != FileSystemEntityType.notFound);
 
   @override
-  Future<void> move(String from, String to) =>
-      File(_abs(from)).rename(_abs(to));
+  Future<void> move(String from, String to) async =>
+      await FileSystemEntity.isDirectory(_abs(from))
+      ? Directory(_abs(from)).rename(_abs(to))
+      : File(_abs(from)).rename(_abs(to));
 
   @override
   Future<void> importFile(String localPath, String to) =>

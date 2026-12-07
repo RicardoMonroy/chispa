@@ -148,4 +148,59 @@ void main() {
     expect(File('${root.path}/_papelera/a.md').existsSync(), isTrue);
     expect((await v.notes(inbox)).map((x) => x.path), ['_bandeja/a.md']);
   });
+
+  test('mover nota: se lleva su audio y evita choques de nombre', () async {
+    final root = await Directory.systemTemp.createTemp('chispa');
+    addTearDown(() => root.delete(recursive: true));
+    final v = Vault(IoFs(root.path));
+    final inbox = await v.inboxBook();
+    final ideas = await v.createNotebook('Ideas');
+    final n = await v.createNote(
+      inbox,
+      tipo: 'dictado',
+      base: 'a',
+      meta: {'audio': 'a.m4a'},
+    );
+    await v.fs.write('_bandeja/a.m4a', 'audio');
+    await v.fs.write('Ideas/a.md', 'ya existe');
+
+    final m = await v.moveNote(n, ideas);
+    expect(m.path, 'Ideas/a-2.md');
+    expect(m.meta['audio'], 'a-2.m4a');
+    expect(await v.fs.read('Ideas/a-2.m4a'), 'audio');
+    expect(await v.fs.read('Ideas/a.md'), 'ya existe');
+    expect(
+      Note.parse(m.path, await v.fs.read(m.path)).meta['audio'],
+      'a-2.m4a',
+    );
+    expect(await v.fs.exists('_bandeja/a.md'), isFalse);
+  });
+
+  test('búsqueda: todas las libretas, sin acentos ni mayúsculas', () async {
+    final root = await Directory.systemTemp.createTemp('chispa');
+    addTearDown(() => root.delete(recursive: true));
+    final v = Vault(IoFs(root.path));
+    final ideas = await v.createNotebook('Ideas');
+    final n = await v.createNote(ideas);
+    n.body = 'Una CANCIÓN para el blog';
+    await v.save(n);
+    final r = await v.search('cancion');
+    expect(r.map((x) => (x.$1.dir, x.$2.path)), [('Ideas', n.path)]);
+    expect(await v.search('nada'), isEmpty);
+  });
+
+  test('libreta: cambiar nombre y color, y mandarla a la papelera', () async {
+    final root = await Directory.systemTemp.createTemp('chispa');
+    addTearDown(() => root.delete(recursive: true));
+    final v = Vault(IoFs(root.path));
+    final b = await v.createNotebook('Ideas');
+    await v.updateNotebook(b, name: 'Ideas de clase', color: 'sangre');
+    final again = (await v.notebooks()).firstWhere((x) => x.dir == 'Ideas');
+    expect((again.name, again.color), ('Ideas de clase', 'sangre'));
+    await v.trashNotebook(again);
+    expect(await v.fs.exists('_papelera/Ideas/_libreta.json'), isTrue);
+    expect((await v.notebooks()).map((x) => x.dir), ['_bandeja']);
+    final inbox = await v.inboxBook();
+    expect(() => v.trashNotebook(inbox), throwsStateError);
+  });
 }

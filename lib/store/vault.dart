@@ -158,6 +158,108 @@ class Vault {
     }
   }
 
+  /// Cambia nombre y color de una libreta. La carpeta conserva su nombre: renombrarla obligaría al
+  /// sincronizador a mover todos sus archivos.
+  Future<Notebook> updateNotebook(
+    Notebook book, {
+    required String name,
+    required String color,
+  }) async {
+    final path = _posix.join(book.dir, '_libreta.json');
+    var j = <String, dynamic>{};
+    if (await fs.exists(path)) {
+      try {
+        j = jsonDecode(await fs.read(path)) as Map<String, dynamic>;
+      } on FormatException {
+        // Dañado: se reescribe.
+      }
+    }
+    j['nombre'] = name;
+    j['color'] = color;
+    await fs.write(path, jsonEncode(j));
+    return Notebook(book.dir, name, color);
+  }
+
+  /// Manda la libreta completa a `_papelera/`. La Bandeja no se puede.
+  Future<void> trashNotebook(Notebook book) async {
+    if (book.isInbox) {
+      throw StateError('La Bandeja no se puede mandar a la papelera');
+    }
+    await _toTrash('', [book.dir]);
+  }
+
+  /// Mueve la nota y sus archivos (audio, trazos) a otra libreta. Si el nombre está ocupado, usa `-2`, `-3`…
+  Future<Note> moveNote(Note note, Notebook to) async {
+    final dir = _posix.dirname(note.path);
+    final base = _posix.basenameWithoutExtension(note.path);
+    final original = conflictOf(note.path);
+    if (original != null && await fs.exists(original)) {
+      throw StateError('Resuelve el conflicto antes de mover esta nota');
+    }
+    final audio = note.meta['audio'];
+    Map<String, String> plan(String nb) => {
+      '$base.md': '$nb.md',
+      // ignore: use_null_aware_elements (el valor también usa `audio`)
+      if (audio != null) audio: '$nb${_posix.extension(audio)}',
+      if (note.tipo == 'mano') ...{
+        '$base.ink.json': '$nb.ink.json',
+        '$base.svg': '$nb.svg',
+      },
+    };
+    var nb = base;
+    for (var i = 2; ; i++) {
+      var libre = true;
+      for (final t in plan(nb).values) {
+        if (await fs.exists(_posix.join(to.dir, t))) libre = false;
+      }
+      if (libre) break;
+      nb = '$base-$i';
+    }
+    for (final e in plan(nb).entries) {
+      final from = _posix.join(dir, e.key);
+      if (await fs.exists(from)) {
+        await fs.move(from, _posix.join(to.dir, e.value));
+      }
+    }
+    final moved = Note(
+      path: _posix.join(to.dir, '$nb.md'),
+      meta: {...note.meta, if (audio != null) 'audio': plan(nb)[audio]!},
+      body: note.tipo == 'mano'
+          ? note.body.replaceAll('$base.svg', '$nb.svg')
+          : note.body,
+    );
+    if (nb != base) await save(moved); // el enlace al audio o al SVG cambió
+    return moved;
+  }
+
+  /// Todas las notas de todas las libretas (para buscar: se leen una vez y se filtra en memoria).
+  Future<List<(Notebook, Note)>> allNotes() async => [
+    for (final b in await notebooks())
+      for (final n in await notes(b)) (b, n),
+  ];
+
+  /// Notas cuyo texto contiene `query`, sin distinguir mayúsculas ni acentos.
+  Future<List<(Notebook, Note)>> search(String query) async {
+    final q = plain(query.trim());
+    if (q.isEmpty) return [];
+    return [
+      for (final r in await allNotes())
+        if (plain(r.$2.body).contains(q)) r,
+    ];
+  }
+
+  /// Minúsculas y sin acentos, para buscar "cancion" y encontrar "Canción".
+  static String plain(String s) {
+    const from = 'áéíóúüàèìòùâêîôûäëïöñç';
+    const to = 'aeiouuaeiouaeiouaeionc';
+    final b = StringBuffer();
+    for (final c in s.toLowerCase().split('')) {
+      final i = from.indexOf(c);
+      b.write(i < 0 ? c : to[i]);
+    }
+    return b.toString();
+  }
+
   Future<Notebook> _readNotebook(String dir) async {
     var name = dir == inbox ? 'Bandeja' : dir;
     var color = dir == inbox ? 'sangre' : 'fotocopia';

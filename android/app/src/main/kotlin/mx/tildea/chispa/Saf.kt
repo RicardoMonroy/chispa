@@ -90,7 +90,8 @@ class Saf(private val ctx: Context, root: String) {
             if (oldName != newName) DocumentsContract.renameDocument(ctx.contentResolver, moved, newName)
             return
         }
-        // El proveedor no soporta mover: copiar y luego borrar el original.
+        // El proveedor no soporta mover: copiar y luego borrar el original (solo archivos).
+        if (src.isDirectory) error("El almacenamiento no permite mover la carpeta $path")
         val bytes = ctx.contentResolver.openInputStream(src.uri)!!.use { it.readBytes() }
         writeBytes(to, bytes, src.type ?: "application/octet-stream")
         src.delete()

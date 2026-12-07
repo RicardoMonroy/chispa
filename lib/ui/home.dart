@@ -10,7 +10,9 @@ import '../ink/ink_editor.dart';
 import '../voz/audio_bar.dart';
 import '../voz/dictado.dart';
 import '../voz/whisper.dart';
+import 'buscar.dart';
 import 'cover.dart';
+import 'libreta_dialogo.dart';
 
 /// Escritorio (≥900 px): tres columnas, libretas · notas · editor.
 /// Teléfono: portadas → lista → editor, con navegación.
@@ -236,6 +238,83 @@ class _HomeState extends State<Home> {
     _snack('Versión conservada. La otra quedó en _papelera');
   }
 
+  Future<void> _buscar() async {
+    final r = await Navigator.push<(Notebook, Note)>(
+      context,
+      MaterialPageRoute(builder: (_) => BuscarPage(vault: vault)),
+    );
+    if (r == null || !mounted) return;
+    await _openBook(
+      _books.firstWhere((b) => b.dir == r.$1.dir, orElse: () => r.$1),
+    );
+    final n = _notes.firstWhere((x) => x.path == r.$2.path, orElse: () => r.$2);
+    if (!mounted) return;
+    if (MediaQuery.sizeOf(context).width >= 900) {
+      setState(() => _note = n);
+    } else {
+      await _push(n);
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _move(Note n) async {
+    final destinos = _books.where((b) => b.dir != _book?.dir).toList();
+    if (destinos.isEmpty) {
+      _snack('Crea otra libreta para mover la nota');
+      return;
+    }
+    final to = await showDialog<Notebook>(
+      context: context,
+      builder: (c) => SimpleDialog(
+        title: const Text('Mover a'),
+        children: [
+          for (final b in destinos)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(c, b),
+              child: Text(b.name, style: anton(size: 18)),
+            ),
+        ],
+      ),
+    );
+    if (to == null) return;
+    try {
+      await vault.moveNote(n, to);
+    } catch (e) {
+      _snack('No se pudo mover: $e');
+      return;
+    }
+    setState(() {
+      _notes.remove(n);
+      if (_note == n) _note = _notes.isEmpty ? null : _notes.first;
+    });
+    _snack('Movida a ${to.name}');
+  }
+
+  /// Nombre y color, o a la papelera. La Bandeja no se edita.
+  Future<void> _editBook(Notebook b) async {
+    if (b.isInbox) return;
+    final r = await editarLibreta(context, b);
+    if (r == null) return;
+    try {
+      if (r.papelera) {
+        await vault.trashNotebook(b);
+      } else {
+        await vault.updateNotebook(b, name: r.nombre, color: r.color);
+      }
+    } catch (e) {
+      _snack('No se pudo cambiar la libreta: $e');
+      return;
+    }
+    final abierta = _book?.dir == b.dir;
+    if (r.papelera && abierta) _book = null; // _loadBooks abre la Bandeja
+    await _loadBooks();
+    if (!r.papelera && abierta && mounted) {
+      // Nombre nuevo en el título; las notas no cambian.
+      setState(() => _book = _books.firstWhere((x) => x.dir == b.dir));
+    }
+    if (r.papelera) _snack('Libreta movida a _papelera');
+  }
+
   void _snack(String msg) =>
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
 
@@ -270,6 +349,11 @@ class _HomeState extends State<Home> {
     title: const Text('CHISPA'),
     actions: [
       IconButton(
+        tooltip: 'Buscar',
+        onPressed: _buscar,
+        icon: const Icon(Icons.search),
+      ),
+      IconButton(
         tooltip: 'Nueva libreta',
         onPressed: _newNotebook,
         icon: const Icon(Icons.create_new_folder_outlined),
@@ -297,6 +381,7 @@ class _HomeState extends State<Home> {
                     book: b,
                     selected: b.dir == _book?.dir,
                     onTap: () => _openBook(b),
+                    onEdit: () => _editBook(b),
                   ),
               ],
             ),
@@ -310,6 +395,7 @@ class _HomeState extends State<Home> {
                 selected: _note,
                 onOpen: (n) => setState(() => _note = n),
                 onTrash: _trash,
+                onMove: _move,
                 onKeep: _keep,
                 onRetry: _transcribe ? _retry : null,
               ),
@@ -357,6 +443,7 @@ class _HomeState extends State<Home> {
         itemCount: _books.length,
         itemBuilder: (_, i) => NotebookCover(
           book: _books[i],
+          onLongPress: () => _editBook(_books[i]),
           onTap: () async {
             await _openBook(_books[i]);
             if (mounted) {
@@ -388,7 +475,26 @@ class _HomeState extends State<Home> {
 
   Widget _notesPage() => StatefulBuilder(
     builder: (context, setLocal) => Scaffold(
-      appBar: AppBar(title: Text(_book!.name.toUpperCase())),
+      appBar: AppBar(
+        title: Text(_book!.name.toUpperCase()),
+        actions: [
+          if (!_book!.isInbox)
+            IconButton(
+              tooltip: 'Editar libreta',
+              icon: const Icon(Icons.edit_outlined),
+              onPressed: () async {
+                final dir = _book!.dir;
+                await _editBook(_book!);
+                if (!context.mounted) return;
+                if (_book?.dir != dir) {
+                  Navigator.pop(context); // se fue a la papelera
+                } else {
+                  setLocal(() {});
+                }
+              },
+            ),
+        ],
+      ),
       body: _NotesList(
         notes: _notes,
         selected: null,
@@ -406,6 +512,10 @@ class _HomeState extends State<Home> {
             : null,
         onTrash: (n) async {
           await _trash(n);
+          setLocal(() {});
+        },
+        onMove: (n) async {
+          await _move(n);
           setLocal(() {});
         },
         onKeep: (n) async {
@@ -471,10 +581,14 @@ class _BookTile extends StatelessWidget {
     required this.book,
     required this.selected,
     required this.onTap,
+    required this.onEdit,
   });
   final Notebook book;
   final bool selected;
   final VoidCallback onTap;
+
+  /// Mantener presionado o clic derecho.
+  final VoidCallback onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -487,6 +601,8 @@ class _BookTile extends StatelessWidget {
       color: selected ? Ruido.superficie : Colors.transparent,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onEdit,
+        onSecondaryTap: onEdit,
         child: Container(
           decoration: BoxDecoration(
             border: Border(
@@ -523,6 +639,7 @@ class _NotesList extends StatelessWidget {
     required this.onOpen,
     required this.onTrash,
     required this.onKeep,
+    required this.onMove,
     this.onRetry,
   });
   final List<Note> notes;
@@ -530,6 +647,7 @@ class _NotesList extends StatelessWidget {
   final ValueChanged<Note> onOpen;
   final ValueChanged<Note> onTrash;
   final ValueChanged<Note> onKeep;
+  final ValueChanged<Note> onMove;
   final ValueChanged<Note>? onRetry;
 
   @override
@@ -592,12 +710,25 @@ class _NotesList extends StatelessWidget {
                   icon: const Icon(Icons.check, size: 20),
                   onPressed: () => onKeep(n),
                 ),
-              IconButton(
-                tooltip: conflict
-                    ? 'Descartar esta versión'
-                    : 'Mover a la papelera',
-                icon: const Icon(Icons.delete_outline, size: 20),
-                onPressed: () => onTrash(n),
+              PopupMenuButton<String>(
+                tooltip: 'Más acciones',
+                icon: const Icon(Icons.more_vert, size: 20),
+                onSelected: (v) => v == 'mover' ? onMove(n) : onTrash(n),
+                itemBuilder: (_) => [
+                  if (!conflict)
+                    const PopupMenuItem(
+                      value: 'mover',
+                      child: Text('Mover a libreta…'),
+                    ),
+                  PopupMenuItem(
+                    value: 'papelera',
+                    child: Text(
+                      conflict
+                          ? 'Descartar esta versión'
+                          : 'Mover a la papelera',
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
