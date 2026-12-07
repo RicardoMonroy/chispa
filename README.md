@@ -66,6 +66,7 @@ La app oficial de Google Drive para Android no sirve: no mantiene una carpeta lo
 - **Android 13 o superior** para transcribir. Antes de esa versión el sistema no deja transcribir un audio ya grabado.
 - La transcripción sin conexión usa el reconocedor del sistema. Para español sin conexión solo está `es-US`; Chispa lo descarga si falta.
 - En escritorio (Linux, Windows, macOS) no hay dictado. El audio se reproduce con el reproductor del sistema.
+- **Transcribir en escritorio** (opcional): instala [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (`whisper-cli`) y `ffmpeg`, y deja un modelo multilingüe en `~/.local/share/chispa/` (Windows: `%APPDATA%\chispa\`) o en la variable `CHISPA_WHISPER_MODEL`. Con `ggml-base.bin` (~150 MB) basta; `ggml-small.bin` (~500 MB) entiende mejor el español. Los modelos `.en` no sirven. Aparece el botón "Transcribir" en los audios sin texto.
 
 ## Compilar
 
@@ -87,7 +88,7 @@ Versión 0.1, en pruebas. Límites conocidos:
 
 - El lienzo a mano no tiene zoom ni desplazamiento.
 - El borrador quita trazos completos.
-- La transcripción sin conexión casi no pone puntuación.
+- La transcripción sin conexión en Android casi no pone puntuación.
 - Aún no muestra copias en conflicto del sincronizador.
 
 El diseño completo y las decisiones están en [docs/concepto.md](docs/concepto.md).

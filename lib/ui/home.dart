@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../ink/ink_editor.dart';
 import '../voz/audio_bar.dart';
 import '../voz/dictado.dart';
+import '../voz/whisper.dart';
 import 'cover.dart';
 
 /// Escritorio (≥900 px): tres columnas, libretas · notas · editor.
@@ -29,6 +30,9 @@ class _HomeState extends State<Home> {
   Note? _note;
   String? _error;
 
+  /// Android: reconocedor del sistema. Escritorio: solo si hay whisper.cpp instalado.
+  bool _transcribe = dictadoDisponible;
+
   Vault get vault => widget.vault;
 
   static const _app = MethodChannel('chispa/app');
@@ -40,6 +44,11 @@ class _HomeState extends State<Home> {
       if (await takeDictarLaunch()) _dictar();
       await _compartido();
     });
+    if (!dictadoDisponible) {
+      Whisper.detectar().then((w) {
+        if (w != null && mounted) setState(() => _transcribe = true);
+      });
+    }
     if (dictadoDisponible) {
       // Widget, tile o atajo con la app ya abierta.
       _app.setMethodCallHandler((call) async {
@@ -51,13 +60,19 @@ class _HomeState extends State<Home> {
 
   bool _recording = false;
 
+  /// Notas transcribiéndose ahora: un segundo toque no lanza otra corrida.
+  final _enCurso = <String>{};
+
   Future<void> _retry(Note n) async {
+    if (!_enCurso.add(n.path)) return;
     setState(() => n.meta['transcripcion'] = 'pendiente');
     try {
       await reintentar(vault, n);
     } catch (e) {
       n.meta['transcripcion'] = 'error';
       if (mounted) _snack('No se pudo reintentar: $e');
+    } finally {
+      _enCurso.remove(n.path);
     }
     if (mounted) setState(() {});
   }
@@ -296,7 +311,7 @@ class _HomeState extends State<Home> {
                 onOpen: (n) => setState(() => _note = n),
                 onTrash: _trash,
                 onKeep: _keep,
-                onRetry: dictadoDisponible ? _retry : null,
+                onRetry: _transcribe ? _retry : null,
               ),
               floatingActionButton: _book == null
                   ? null
@@ -381,7 +396,7 @@ class _HomeState extends State<Home> {
           await _push(n);
           setLocal(() {});
         },
-        onRetry: dictadoDisponible
+        onRetry: _transcribe
             ? (n) async {
                 final f = _retry(n);
                 setLocal(() {});
@@ -560,9 +575,14 @@ class _NotesList extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (onRetry != null &&
-                  const ['error', 'vacia'].contains(n.meta['transcripcion']))
+                  (const ['error', 'vacia'].contains(n.meta['transcripcion']) ||
+                      // En escritorio, "pendiente" es un audio que nadie transcribió (p. ej. llegó por sincronización).
+                      (!dictadoDisponible &&
+                          n.meta['transcripcion'] == 'pendiente')))
                 IconButton(
-                  tooltip: 'Reintentar transcripción',
+                  tooltip: n.meta['transcripcion'] == 'pendiente'
+                      ? 'Transcribir'
+                      : 'Reintentar transcripción',
                   icon: const Icon(Icons.refresh, size: 20),
                   onPressed: () => onRetry!(n),
                 ),

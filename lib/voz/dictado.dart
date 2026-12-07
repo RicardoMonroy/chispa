@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../store/note.dart';
 import '../store/vault.dart';
 import '../theme.dart';
+import 'whisper.dart';
 
 const _voz = MethodChannel('chispa/voz');
 
@@ -136,18 +137,33 @@ Future<Note?> dictar(
 /// El reconocedor del dispositivo atiende una sesión a la vez (ERROR_RECOGNIZER_BUSY si no): cola.
 Future<void> _cola = Future.value();
 
-Future<void> transcribir(Vault vault, Note note, String wavPath) {
-  final turno = _cola.then((_) => _transcribir(vault, note, wavPath));
+Future<void> transcribir(Vault vault, Note note, String wavPath) => _encolar(
+  vault,
+  note,
+  () => _voz.invokeMethod<String>('transcribe', {
+    'path': wavPath,
+    'lang': 'es-MX',
+  }),
+);
+
+/// Escritorio: whisper.cpp también se usa de a uno (cada corrida ocupa todos los núcleos).
+Future<void> _encolar(
+  Vault vault,
+  Note note,
+  Future<String?> Function() fuente,
+) {
+  final turno = _cola.then((_) => _transcribir(vault, note, fuente));
   _cola = turno.catchError((_) {});
   return turno;
 }
 
-Future<void> _transcribir(Vault vault, Note note, String wavPath) async {
+Future<void> _transcribir(
+  Vault vault,
+  Note note,
+  Future<String?> Function() fuente,
+) async {
   try {
-    final text = await _voz.invokeMethod<String>('transcribe', {
-      'path': wavPath,
-      'lang': 'es-MX',
-    });
+    final text = await fuente();
     final t = (text ?? '').trim();
     // El usuario pudo escribir mientras esperaba, o reintentar sobre una nota editada.
     note.body = Note.mergeTranscript(note.body, t);
@@ -156,6 +172,9 @@ Future<void> _transcribir(Vault vault, Note note, String wavPath) async {
   } on PlatformException catch (e) {
     note.meta['transcripcion'] = 'error';
     note.meta['error'] = e.message ?? e.code;
+  } on ProcessException catch (e) {
+    note.meta['transcripcion'] = 'error';
+    note.meta['error'] = e.message.trim().split('\n').last;
   }
   await vault.save(note);
   transcritas.add(note);
@@ -171,6 +190,17 @@ Future<void> reintentar(Vault vault, Note note) async {
   final dir = note.path.contains('/')
       ? note.path.substring(0, note.path.lastIndexOf('/'))
       : '';
+  if (!dictadoDisponible) {
+    // Escritorio: whisper.cpp lee el audio directo de la carpeta.
+    final w = await Whisper.detectar();
+    final local = vault.fs.localPath(dir.isEmpty ? audio : '$dir/$audio');
+    if (w == null || local == null) {
+      throw StateError('Falta whisper.cpp, ffmpeg o el modelo');
+    }
+    note.meta['transcripcion'] = 'pendiente';
+    note.meta.remove('error');
+    return _encolar(vault, note, () => w.transcribir(local));
+  }
   final cache = await _voz.invokeMethod<String>('cacheDir');
   final ext = audio.substring(audio.lastIndexOf('.'));
   final local = '$cache/reintento-${DateTime.now().millisecondsSinceEpoch}$ext';

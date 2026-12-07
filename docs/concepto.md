@@ -82,7 +82,7 @@ Accesos en Android:
 4. Shortcut del ícono ("Dictar").
 5. Compartir desde Grabadora del Pixel → Chispa recibe audio + transcripción.
 
-Transcripción: el reconocedor de voz del sistema, en el dispositivo cuando existe (Pixel), alimentado con el WAV grabado (`EXTRA_AUDIO_SOURCE`, Android 13+). Ver `android/app/src/main/kotlin/mx/tildea/chispa/Voz.kt`. Si falla, la nota queda con `transcripcion: error` y el audio a salvo. Pendiente: Whisper en escritorio para los audios sin transcribir.
+Transcripción: el reconocedor de voz del sistema, en el dispositivo cuando existe (Pixel), alimentado con el WAV grabado (`EXTRA_AUDIO_SOURCE`, Android 13+). Ver `android/app/src/main/kotlin/mx/tildea/chispa/Voz.kt`. Si falla, la nota queda con `transcripcion: error` y el audio a salvo. En escritorio, whisper.cpp instalado por el usuario (`lib/voz/whisper.dart`) transcribe los audios que quedaron sin texto.
 
 ## Interfaz
 
