@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../store/note.dart';
 import '../store/vault.dart';
@@ -879,6 +880,35 @@ class _NoteEditorState extends State<NoteEditor> {
     if (!preview) _focus.requestFocus();
   }
 
+  /// Imágenes ya buscadas, para no copiarlas de nuevo en cada repintado.
+  final Map<String, Future<File?>> _imagenes = {};
+
+  /// Imágenes de la carpeta de la nota (`![](foto.jpg)`, `![](../otra/foto.png)`).
+  /// SVG y enlaces web se quedan como texto: la app no tiene internet ni visor SVG.
+  Widget _imagen(Uri uri, String? _, String? alt) {
+    final texto = Text('[${alt ?? uri}]', style: elite());
+    final ruta = Uri.decodeComponent(uri.path);
+    if (uri.hasScheme || ruta.toLowerCase().endsWith('.svg')) return texto;
+    final path = p.posix.normalize(
+      p.posix.join(p.posix.dirname(widget.note.path), ruta),
+    );
+    return FutureBuilder(
+      future: _imagenes[path] ??= widget.vault.localFile(path),
+      builder: (_, s) {
+        final f = s.data;
+        if (f == null) {
+          return s.connectionState == ConnectionState.done
+              ? texto
+              : const SizedBox(height: 48);
+        }
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Image.file(f, errorBuilder: (_, _, _) => texto),
+        );
+      },
+    );
+  }
+
   Timer? _debounce;
   bool _dirty = false;
   late final StreamSubscription<Note> _sub = transcritas.stream.listen((n) {
@@ -965,9 +995,7 @@ class _NoteEditorState extends State<NoteEditor> {
                     data: widget.note.body,
                     padding: const EdgeInsets.fromLTRB(28, 16, 56, 32),
                     styleSheet: _estiloMd,
-                    // Las imágenes (p. ej. el SVG de una nota a mano) se muestran como texto.
-                    imageBuilder: (uri, _, alt) =>
-                        Text('[${alt ?? uri}]', style: elite()),
+                    imageBuilder: _imagen,
                   ),
                 )
               : editor,

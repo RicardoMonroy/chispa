@@ -276,6 +276,24 @@ class Vault {
     return f;
   }
 
+  /// Archivo local para mostrar `path` (p. ej. una imagen de una nota): directo en escritorio;
+  /// en Android, copia nueva en caché, porque el archivo pudo cambiar con el mismo nombre. null si no existe.
+  Future<File?> localFile(String path) async {
+    final local = fs.localPath(path);
+    if (local != null) return File(local).existsSync() ? File(local) : null;
+    if (!await fs.exists(path)) return null;
+    final f = File(
+      _posix.join(
+        Directory.systemTemp.path,
+        'chispa-imagenes',
+        path.replaceAll('/', '_'),
+      ),
+    );
+    await f.parent.create(recursive: true);
+    await fs.exportFile(path, f.path);
+    return f;
+  }
+
   /// Mezcla claves en `_libreta.json` (null quita la clave) sin perder las demás.
   Future<void> _writeMeta(Notebook book, Map<String, String?> changes) async {
     final path = _posix.join(book.dir, '_libreta.json');

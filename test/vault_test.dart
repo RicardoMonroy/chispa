@@ -194,6 +194,19 @@ void main() {
     expect((await v.notes(inbox)).map((x) => x.path), ['_bandeja/a.md']);
   });
 
+  test('imagen de una nota: archivo local, o null si aún no llega', () async {
+    final root = await Directory.systemTemp.createTemp('chispa');
+    addTearDown(() => root.delete(recursive: true));
+    final v = Vault(IoFs(root.path));
+    await v.inboxBook();
+    await v.fs.write('_bandeja/foto.jpg', 'jpg');
+    expect(
+      await (await v.localFile('_bandeja/foto.jpg'))!.readAsString(),
+      'jpg',
+    );
+    expect(await v.localFile('_bandeja/falta.jpg'), isNull);
+  });
+
   test('mover nota: se lleva su audio y evita choques de nombre', () async {
     final root = await Directory.systemTemp.createTemp('chispa');
     addTearDown(() => root.delete(recursive: true));
