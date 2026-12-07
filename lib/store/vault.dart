@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../ink/stroke.dart';
+
 import 'fs.dart';
 import 'note.dart';
 
@@ -68,6 +70,7 @@ class Vault {
   }
 
   Future<List<Note>> notes(Notebook book) async {
+    await _inkConflicts(book.dir);
     final texts = await fs.readTexts(book.dir, '.md');
     final notes = [
       for (final e in texts.entries)
@@ -110,7 +113,7 @@ class Vault {
   }
 
   /// Nunca borra: mueve la nota (y su audio, si tiene) a `_papelera/`.
-  /// Una copia en conflicto se va sola: su audio y sus trazos son los de la nota original.
+  /// Una copia en conflicto se lleva solo lo suyo: el audio es el de la nota original.
   Future<void> trashNote(Note note) async {
     final dir = _posix.dirname(note.path);
     final base = _posix.basenameWithoutExtension(note.path);
@@ -118,20 +121,61 @@ class Vault {
     final isCopy = original != null && await fs.exists(original);
     await _toTrash(dir, [
       _posix.basename(note.path),
-      if (!isCopy) ...[
-        ?note.meta['audio'],
-        if (note.tipo == 'mano') ...['$base.ink.json', '$base.svg'],
-      ],
+      if (!isCopy) ?note.meta['audio'],
+      // Los de la copia llevan su propio nombre: si no tiene trazos propios, no existen y se omiten.
+      if (note.tipo == 'mano') ...['$base.ink.json', '$base.svg'],
     ]);
   }
 
   /// Copias que crea el sincronizador cuando dos dispositivos editan la misma nota:
   /// Syncthing (`x.sync-conflict-20261206-143200-ABCDEFG`), Drive/OneDrive (`x (1)`),
   /// Dropbox/Nextcloud (`x (conflicted copy …)`, `x (copia en conflicto …)`), rclone bisync (`x.conflict1`).
-  static final _conflicto = RegExp(
-    r'^(.+?)(?:\.sync-conflict-\d{8}-\d{6}-\w+| \(\d+\)| \([^)]*conflict[^)]*\)|\.conflict\d+)$',
-    caseSensitive: false,
-  );
+  static const _marca =
+      r'(?:\.sync-conflict-\d{8}-\d{6}-\w+| \(\d+\)| \([^)]*conflict[^)]*\)|\.conflict\d+)';
+  static final _conflicto = RegExp('^(.+?)$_marca\$', caseSensitive: false);
+  static final _marcaEnTrazos = RegExp(_marca, caseSensitive: false);
+
+  /// Si `name` es una copia en conflicto de unos trazos (`x.ink (conflict …).json`, `x.ink.json.conflict1`…),
+  /// el nombre del `.ink.json` original y la marca de conflicto; si no, null.
+  static (String, String)? inkConflictOf(String name) {
+    final m = _marcaEnTrazos.firstMatch(name);
+    if (m == null) return null;
+    final original = name.replaceRange(m.start, m.end, '');
+    return original.endsWith('.ink.json') ? (original, m[0]!) : null;
+  }
+
+  /// El sincronizador solo duplica el archivo que chocó: si fueron los trazos, no hay `.md` que mostrar.
+  /// Cada copia de trazos se vuelve una nota en conflicto (`x (conflict …).md` + `.ink.json` + `.svg`)
+  /// para que la lista la ofrezca como cualquier otro conflicto.
+  Future<void> _inkConflicts(String dir) async {
+    for (final e in await fs.list(dir)) {
+      if (e.isDir) continue;
+      final c = inkConflictOf(e.name);
+      if (c == null) continue;
+      final base = c.$1.substring(0, c.$1.length - '.ink.json'.length);
+      final copia = '$base${c.$2}';
+      final md = _posix.join(dir, '$copia.md'), original = '$base.md';
+      final ink = _posix.join(dir, '$copia.ink.json');
+      if (!await fs.exists(_posix.join(dir, original))) continue;
+      if (e.name != '$copia.ink.json') {
+        await fs.move(_posix.join(dir, e.name), ink);
+      }
+      if (await fs.exists(md)) continue;
+      try {
+        final j = jsonDecode(await fs.read(ink)) as Map<String, dynamic>;
+        final trazos = (j['trazos'] as List).cast<Map<String, dynamic>>();
+        await fs.write(
+          _posix.join(dir, '$copia.svg'),
+          toSvg(trazos.map(Stroke.fromJson).toList()),
+        );
+      } on FormatException {
+        // Copia a medio sincronizar: la nota aparece igual y el SVG se rehace al editarla.
+      }
+      final nota = Note.parse(md, await fs.read(_posix.join(dir, original)));
+      nota.body = nota.body.replaceAll('($base.svg)', '(<$copia.svg>)');
+      await fs.write(md, nota.serialize());
+    }
+  }
 
   /// Si `path` tiene nombre de copia en conflicto, la ruta de la nota original; si no, null.
   static String? conflictOf(String path) {
@@ -142,8 +186,26 @@ class Vault {
   /// Resuelve un conflicto quedándose con la copia: la original va a la papelera y la copia toma su nombre.
   Future<void> keepConflict(Note copy) async {
     final original = conflictOf(copy.path)!;
-    await _toTrash(_posix.dirname(original), [_posix.basename(original)]);
+    final de = copy.path.substring(0, copy.path.length - 3);
+    final a = original.substring(0, original.length - 3);
+    // Si la copia trae sus propios trazos, reemplazan a los de la original.
+    final trazos = await fs.exists('$de.ink.json');
+    await _toTrash(_posix.dirname(original), [
+      _posix.basename(original),
+      if (trazos) ...[
+        '${_posix.basename(a)}.ink.json',
+        '${_posix.basename(a)}.svg',
+      ],
+    ]);
     await fs.move(copy.path, original);
+    if (!trazos) return;
+    await fs.move('$de.ink.json', '$a.ink.json');
+    if (await fs.exists('$de.svg')) await fs.move('$de.svg', '$a.svg');
+    final svg = '(<${_posix.basename(de)}.svg>)';
+    if (copy.body.contains(svg)) {
+      copy.body = copy.body.replaceAll(svg, '(${_posix.basename(a)}.svg)');
+      await fs.write(original, copy.serialize());
+    }
   }
 
   Future<void> _toTrash(String dir, List<String> files) async {

@@ -173,3 +173,30 @@ class Stroke {
 
   static double _r(double v) => (v * 100).roundToDouble() / 100;
 }
+
+/// SVG con fondo Negro (los trazos claros no se verían sobre blanco en otros visores).
+String toSvg(List<Stroke> strokes) {
+  var box = strokes.isEmpty
+      ? const Rect.fromLTWH(0, 0, 100, 100)
+      : strokes.first.bounds;
+  for (final s in strokes) {
+    box = box.expandToInclude(s.bounds);
+  }
+  box = box.inflate(16);
+  String n(double v) => v.toStringAsFixed(1);
+  String hex(Color c) =>
+      '#${(c.toARGB32() & 0xFFFFFF).toRadixString(16).padLeft(6, '0')}';
+  final b = StringBuffer(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n(box.left)} ${n(box.top)} ${n(box.width)} ${n(box.height)}">'
+    '<rect x="${n(box.left)}" y="${n(box.top)}" width="${n(box.width)}" height="${n(box.height)}" fill="#0b0b0b"/>',
+  );
+  for (final s in strokes) {
+    final o = s.outline;
+    if (o.isEmpty) continue;
+    b.write(
+      '<path fill="${hex(s.color)}" d="M${o.map((p) => '${n(p.dx)} ${n(p.dy)}').join('L')}Z"/>',
+    );
+  }
+  b.write('</svg>\n');
+  return b.toString();
+}

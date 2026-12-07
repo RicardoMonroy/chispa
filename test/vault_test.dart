@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:chispa/ink/ink_editor.dart';
@@ -146,6 +147,50 @@ void main() {
     );
     expect(await v.fs.read('_bandeja/a.md'), contains('versión del teléfono'));
     expect(File('${root.path}/_papelera/a.md').existsSync(), isTrue);
+    expect((await v.notes(inbox)).map((x) => x.path), ['_bandeja/a.md']);
+  });
+
+  test('conflicto en trazos: aparece como nota y se puede conservar', () async {
+    final root = await Directory.systemTemp.createTemp('chispa');
+    addTearDown(() => root.delete(recursive: true));
+    final v = Vault(IoFs(root.path));
+    final inbox = await v.inboxBook();
+    final n = await v.createNote(inbox, tipo: 'mano', base: 'a');
+    n.body = '![trazo](a.svg)\n';
+    await v.save(n);
+    final s =
+        Stroke(
+            color: const Color(0xFFFFFFFF),
+            size: 4,
+            kind: StrokeKind.pen,
+            hasPressure: false,
+          )
+          ..add(const Offset(1, 1), 0.5)
+          ..add(const Offset(20, 20), 0.5)
+          ..finish();
+    await v.fs.write('_bandeja/a.ink.json', '{"trazos":[]}');
+    await v.fs.write('_bandeja/a.svg', 'vieja');
+    await v.fs.write(
+      '_bandeja/a.ink (conflict 2026-12-06-19-08-31).json',
+      '{"trazos":[${jsonEncode(s.toJson())}]}',
+    );
+
+    expect(Vault.inkConflictOf('a.ink.json'), isNull);
+    expect(Vault.inkConflictOf('a.ink.json.conflict1'), (
+      'a.ink.json',
+      '.conflict1',
+    ));
+    final notes = await v.notes(inbox);
+    final copy = notes.firstWhere((x) => x.path.contains('conflict'));
+    expect(copy.path, '_bandeja/a (conflict 2026-12-06-19-08-31).md');
+    expect(copy.body, contains('(<a (conflict 2026-12-06-19-08-31).svg>)'));
+    expect((await v.notes(inbox)).length, 2, reason: 'no se duplica');
+
+    await v.keepConflict(copy);
+    expect(await v.fs.read('_bandeja/a.ink.json'), contains('"pts"'));
+    expect(await v.fs.read('_bandeja/a.svg'), contains('<path'));
+    expect(await v.fs.read('_bandeja/a.md'), contains('](a.svg)'));
+    expect(File('${root.path}/_papelera/a.ink.json').existsSync(), isTrue);
     expect((await v.notes(inbox)).map((x) => x.path), ['_bandeja/a.md']);
   });
 
