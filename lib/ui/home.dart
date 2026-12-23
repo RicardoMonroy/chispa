@@ -203,14 +203,14 @@ class _HomeState extends State<Home> {
   Future<void> _refresh({bool silencioso = false}) async {
     if (_book == null) return _loadBooks();
     try {
-      final books = await vault.notebooks();
+      final books = await vault.notebooks(previas: _books);
       final portadas = await _cargarPortadas(books);
       final b = books.firstWhere(
         (x) => x.dir == _book!.dir,
         orElse: () => books.first,
       );
       final notes = [
-        for (final n in await vault.notes(b))
+        for (final n in await vault.notes(b, previas: _notes))
           n.path == _note?.path ? _note! : n,
       ];
       final subs = await vault.subfolders(b);
@@ -244,7 +244,7 @@ class _HomeState extends State<Home> {
 
   Future<void> _loadBooks() async {
     try {
-      final books = await vault.notebooks();
+      final books = await vault.notebooks(previas: _books);
       final portadas = await _cargarPortadas(books);
       if (!mounted) return;
       setState(() {
@@ -254,7 +254,7 @@ class _HomeState extends State<Home> {
       });
       if (_book == null && books.isNotEmpty) await _openBook(books.first);
     } catch (e) {
-      setState(() => _error = 'No se pudo leer la carpeta: $e');
+      if (mounted) setState(() => _error = '$e');
     }
   }
 
@@ -573,11 +573,32 @@ class _HomeState extends State<Home> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Text(_error!, textAlign: TextAlign.center),
+                Text('No se pudo leer la carpeta', style: anton(size: 24)),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 480),
+                  child: const Text(
+                    'Si está en Google Drive, OneDrive u otro servicio, revisa '
+                    'que su aplicación esté abierta. Si ya lo está, ciérrala y '
+                    'vuelve a abrirla.',
+                    textAlign: TextAlign.center,
+                  ),
+                ),
                 const SizedBox(height: 16),
                 FilledButton(
+                  onPressed: _loadBooks,
+                  child: const Text('Reintentar'),
+                ),
+                const SizedBox(height: 8),
+                TextButton(
                   onPressed: widget.onChangeFolder,
                   child: const Text('Elegir otra carpeta'),
+                ),
+                const SizedBox(height: 16),
+                SelectableText(
+                  _error!,
+                  textAlign: TextAlign.center,
+                  style: mono(size: 11, color: Ruido.toner),
                 ),
               ],
             ),
@@ -749,6 +770,37 @@ class _HomeState extends State<Home> {
     );
   }
 
+  /// Archivos sin leer que importan aquí: datos de libretas y, con `notas`, las de la abierta.
+  int _sinLeer({required bool notas}) => vault.ilegibles
+      .where(
+        (x) =>
+            p.posix.basename(x) == '_libreta.json' ||
+            (notas && _book != null && p.posix.isWithin(_book!.dir, x)),
+      )
+      .length;
+
+  /// `child` con un aviso arriba si hay archivos que no se pudieron leer.
+  Widget _conAviso(
+    Widget child, {
+    required bool notas,
+    VoidCallback? refrescar,
+  }) {
+    final n = _sinLeer(notas: notas);
+    return Column(
+      children: [
+        if (n > 0)
+          _AvisoSinLeer(
+            cuantos: n,
+            onRetry: () async {
+              await _refresh();
+              refrescar?.call();
+            },
+          ),
+        Expanded(child: child),
+      ],
+    );
+  }
+
   /// Lista de notas de la libreta abierta, con sus subcarpetas. `refrescar` repinta una página apilada.
   Widget _lista({
     Note? selected,
@@ -760,7 +812,12 @@ class _HomeState extends State<Home> {
       refrescar?.call();
     }
 
-    return _NotesList(
+    final lista = _NotesList(
+      sinLeer: vault.ilegibles.any(
+        (x) =>
+            p.posix.basename(x) != '_libreta.json' &&
+            p.posix.isWithin(_book?.dir ?? '', x),
+      ),
       bookDir: _book?.dir ?? '',
       notes: _notes,
       subs: _subs,
@@ -793,34 +850,38 @@ class _HomeState extends State<Home> {
       onRenameSub: (d) => luego(_renameSub(d)),
       onTrashSub: (d) => luego(_trashSub(d)),
     );
+    return _conAviso(lista, notas: true, refrescar: refrescar);
   }
 
   Widget _narrow() {
     return Scaffold(
       appBar: _appBar(),
-      body: GridView.builder(
-        padding: const EdgeInsets.fromLTRB(20, 20, 20, 140),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-          maxCrossAxisExtent: 160,
-          childAspectRatio: 0.75,
-          mainAxisSpacing: 20,
-          crossAxisSpacing: 20,
-        ),
-        itemCount: _books.length,
-        itemBuilder: (_, i) => NotebookCover(
-          book: _books[i],
-          imagen: _portadas[_books[i].dir],
-          onLongPress: () => _editBook(_books[i]),
-          onTap: () async {
-            await _openBook(_books[i]);
-            if (mounted) {
-              await Navigator.push(
-                context,
-                MaterialPageRoute(builder: (_) => _notesPage()),
-              );
-            }
-            setState(() {});
-          },
+      body: _conAviso(
+        notas: false,
+        GridView.builder(
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 140),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: 160,
+            childAspectRatio: 0.75,
+            mainAxisSpacing: 20,
+            crossAxisSpacing: 20,
+          ),
+          itemCount: _books.length,
+          itemBuilder: (_, i) => NotebookCover(
+            book: _books[i],
+            imagen: _portadas[_books[i].dir],
+            onLongPress: () => _editBook(_books[i]),
+            onTap: () async {
+              await _openBook(_books[i]);
+              if (mounted) {
+                await Navigator.push(
+                  context,
+                  MaterialPageRoute(builder: (_) => _notesPage()),
+                );
+              }
+              setState(() {});
+            },
+          ),
         ),
       ),
       floatingActionButton: Column(
@@ -943,6 +1004,33 @@ String fechaCorta(DateTime d, [DateTime? ahora]) {
   return d.year == hoy.year ? m : '$m ${d.year}';
 }
 
+class _AvisoSinLeer extends StatelessWidget {
+  const _AvisoSinLeer({required this.cuantos, required this.onRetry});
+  final int cuantos;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    color: Ruido.superficie,
+    padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+    child: Row(
+      children: [
+        const Icon(Icons.cloud_off, size: 18, color: Ruido.sangre),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Text(
+            '${cuantos == 1 ? '1 archivo no se pudo leer' : '$cuantos archivos no se pudieron leer'}. '
+            'Revisa que tu sincronizador (Drive, OneDrive…) funcione.',
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
+        TextButton(onPressed: onRetry, child: const Text('Reintentar')),
+      ],
+    ),
+  );
+}
+
 class _NewButtons extends StatelessWidget {
   const _NewButtons({required this.onNew, required this.onSub});
   final ValueChanged<bool> onNew;
@@ -1049,6 +1137,7 @@ class _BookTile extends StatelessWidget {
 
 class _NotesList extends StatefulWidget {
   const _NotesList({
+    required this.sinLeer,
     required this.bookDir,
     required this.notes,
     required this.subs,
@@ -1063,6 +1152,9 @@ class _NotesList extends StatefulWidget {
     this.onRetry,
     this.onWhisper,
   });
+
+  /// Hay notas que no se pudieron leer: la lista no está vacía aunque lo parezca.
+  final bool sinLeer;
   final String bookDir;
   final List<Note> notes;
   final List<String> subs;
@@ -1101,7 +1193,12 @@ class _NotesListState extends State<_NotesList> {
       return ListView(
         children: [
           const SizedBox(height: 160),
-          Center(child: Text('Libreta vacía', style: elite(size: 15))),
+          Center(
+            child: Text(
+              w.sinLeer ? 'Notas sin leer' : 'Libreta vacía',
+              style: elite(size: 15),
+            ),
+          ),
         ],
       );
     }

@@ -16,7 +16,12 @@ abstract class Fs {
   Future<List<FsEntry>> list(String dir);
 
   /// Lee de una vez todos los archivos de `dir` que terminan en `suffix`: nombre → contenido.
-  Future<Map<String, String>> readTexts(String dir, String suffix);
+  /// En escritorio, un archivo que no se puede leer se omite y se avisa con `ilegible`.
+  Future<Map<String, String>> readTexts(
+    String dir,
+    String suffix, {
+    void Function(String name)? ilegible,
+  });
   Future<String> read(String path);
   Future<void> write(String path, String text);
   Future<void> mkdir(String path);
@@ -54,11 +59,21 @@ class IoFs implements Fs {
   ];
 
   @override
-  Future<Map<String, String>> readTexts(String dir, String suffix) async {
+  Future<Map<String, String>> readTexts(
+    String dir,
+    String suffix, {
+    void Function(String name)? ilegible,
+  }) async {
     final out = <String, String>{};
     await for (final e in Directory(_abs(dir)).list()) {
       if (e is File && e.path.endsWith(suffix)) {
-        out[p.basename(e.path)] = await e.readAsString();
+        final name = p.basename(e.path);
+        try {
+          out[name] = await e.readAsString();
+        } on FileSystemException {
+          if (ilegible == null) rethrow;
+          ilegible(name);
+        }
       }
     }
     return out;
@@ -132,7 +147,11 @@ class SafFs implements Fs {
   }
 
   @override
-  Future<Map<String, String>> readTexts(String dir, String suffix) async =>
+  Future<Map<String, String>> readTexts(
+    String dir,
+    String suffix, {
+    void Function(String name)? ilegible,
+  }) async =>
       (await _call<Map<Object?, Object?>>('readTexts', {
                 'path': dir,
                 'suffix': suffix,

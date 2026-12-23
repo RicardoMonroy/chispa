@@ -35,11 +35,25 @@ class Vault {
   static const inbox = '_bandeja';
   static const trash = '_papelera';
 
-  Future<List<Notebook>> notebooks() async {
+  /// Archivos que aparecen en la carpeta pero no se pudieron leer en la última pasada. Pasa cuando
+  /// están solo en la nube y el sincronizador no los entrega.
+  final ilegibles = <String>{};
+
+  static bool _esMeta(String path) => _posix.basename(path) == '_libreta.json';
+
+  /// `previas`: si `_libreta.json` no se puede leer, se conserva lo que ya se sabía de esa libreta.
+  Future<List<Notebook>> notebooks({List<Notebook> previas = const []}) async {
+    ilegibles.removeWhere(_esMeta);
     if (!await fs.exists(inbox)) await fs.mkdir(inbox);
     final books = <Notebook>[];
     for (final e in await fs.list('')) {
-      if (e.isDir && !_hidden(e.name)) books.add(await _readNotebook(e.name));
+      if (!e.isDir || _hidden(e.name)) continue;
+      final b = await _readNotebook(e.name);
+      books.add(
+        ilegibles.contains(_meta(b))
+            ? previas.firstWhere((x) => x.dir == b.dir, orElse: () => b)
+            : b,
+      );
     }
     books.sort((a, b) {
       if (a.isInbox != b.isInbox) return a.isInbox ? -1 : 1;
@@ -70,11 +84,21 @@ class Vault {
   }
 
   /// Notas de la libreta y de sus subcarpetas (un nivel), de la más reciente a la más vieja.
-  Future<List<Note>> notes(Notebook book) async {
+  /// `previas`: una nota que ahora no se puede leer conserva la versión que ya se tenía.
+  Future<List<Note>> notes(
+    Notebook book, {
+    List<Note> previas = const [],
+  }) async {
+    ilegibles.removeWhere((x) => !_esMeta(x) && _posix.isWithin(book.dir, x));
     final notes = [
       for (final dir in [book.dir, ...await subfolders(book)])
         ...await _notesIn(dir),
     ];
+    notes.addAll(
+      previas.where(
+        (n) => _posix.isWithin(book.dir, n.path) && ilegibles.contains(n.path),
+      ),
+    );
     notes.sort(
       (a, b) => (b.editada ?? DateTime(0)).compareTo(a.editada ?? DateTime(0)),
     );
@@ -83,7 +107,11 @@ class Vault {
 
   Future<List<Note>> _notesIn(String dir) async {
     await _inkConflicts(dir);
-    final texts = await fs.readTexts(dir, '.md');
+    final texts = await fs.readTexts(
+      dir,
+      '.md',
+      ilegible: (name) => ilegibles.add(_posix.join(dir, name)),
+    );
     return [
       for (final e in texts.entries)
         Note.parse(_posix.join(dir, e.key), e.value),
@@ -221,8 +249,15 @@ class Vault {
         );
       } on FormatException {
         // Copia a medio sincronizar: la nota aparece igual y el SVG se rehace al editarla.
+      } on FileSystemException {
+        continue; // La nube no la entrega: se intenta en la próxima lectura.
       }
-      final nota = Note.parse(md, await fs.read(_posix.join(dir, original)));
+      final Note nota;
+      try {
+        nota = Note.parse(md, await fs.read(_posix.join(dir, original)));
+      } on FileSystemException {
+        continue;
+      }
       nota.body = nota.body.replaceAll('($base.svg)', '(<$copia.svg>)');
       await fs.write(md, nota.serialize());
     }
@@ -282,6 +317,7 @@ class Vault {
     required String name,
     required String color,
   }) async {
+    _exigirLegible(book);
     await _writeMeta(book, {'nombre': name, 'color': color});
     return Notebook(book.dir, name, color, book.cover);
   }
@@ -289,6 +325,7 @@ class Vault {
   /// Pone (jpg) o quita (null) la imagen de portada. La anterior va a la papelera.
   /// Nombre nuevo en cada cambio: así ningún visor ni caché muestra la vieja.
   Future<Notebook> setCover(Notebook book, List<int>? jpg) async {
+    _exigirLegible(book);
     if (book.cover != null) await _toTrash(book.dir, [book.cover!]);
     String? name;
     if (jpg != null) {
@@ -366,6 +403,16 @@ class Vault {
     await fs.exportFile(path, f.path);
     return f;
   }
+
+  /// Lo que se muestra de una libreta ilegible puede no ser lo que dice su archivo: guardarla
+  /// pisaría el nombre, el color o la portada reales.
+  void _exigirLegible(Notebook book) {
+    if (ilegibles.contains(_meta(book))) {
+      throw StateError('sus datos aún no se pueden leer; intenta más tarde');
+    }
+  }
+
+  static String _meta(Notebook book) => _posix.join(book.dir, '_libreta.json');
 
   /// Mezcla claves en `_libreta.json` (null quita la clave) sin perder las demás.
   Future<void> _writeMeta(Notebook book, Map<String, String?> changes) async {
@@ -479,6 +526,9 @@ class Vault {
         cover = j['portada'] as String?;
       } on FormatException {
         // JSON dañado (p. ej. a medio sincronizar): se usan los valores por defecto.
+      } on Exception {
+        // La nube no lo entrega (escritorio) o falló SAF (Android): igual, pero se avisa.
+        ilegibles.add(meta);
       }
     }
     return Notebook(dir, name, color, cover);
